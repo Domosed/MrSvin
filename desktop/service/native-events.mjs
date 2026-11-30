@@ -2,6 +2,7 @@ import { open, stat, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { claudeConfigDir, nativeAgent } from './claude-profiles.mjs';
 import { StringDecoder } from 'node:string_decoder';
+import { nativeContext, unknownContext } from './native-context.mjs';
 import { endsWithQuestion, questionOf } from './requests.mjs';
 
 export function completedTurn(record, agent) {
@@ -10,7 +11,12 @@ export function completedTurn(record, agent) {
   // Claude writes thinking and text as separate records with the same message ID
   // and stop reason. Only the actual final answer creates a completion notice.
   if (agent === 'claude' && !record.isSidechain && record.type === 'assistant' && record.message?.stop_reason === 'end_turn' && record.message.content?.some(item => item.type === 'text')) return { kind: 'turn-completed', id: record.message.id, text: 'The agent finished its turn. Review the result.', preview: record.message.content.filter(item => item.type === 'text').map(item => item.text).join('\n').slice(-350), question: endsWithQuestion(record.message.content.findLast(item => item.type === 'text').text) };
-  if (agent === 'claude' && !record.isSidechain && record.type === 'system' && record.subtype === 'api_error') return { kind: 'attention', text: 'The agent reported an API error.' };
+  // An api_error with retryInMs only announces Claude's own retry; the turn goes on.
+  // When the retries run out, or the error cannot be retried, Claude writes an error
+  // message in place of the answer and waits for the person.
+  const retrying = record.type === 'system' && record.subtype === 'api_error' && typeof record.retryInMs === 'number';
+  if (agent === 'claude' && !record.isSidechain && !retrying && (record.type === 'system' && record.subtype === 'api_error' || record.type === 'assistant' && record.isApiErrorMessage)) return { kind: 'attention', text: 'The agent reported an API error.' };
+  if (agent === 'antigravity' && record.type === 'PLANNER_RESPONSE' && record.content && (!record.tool_calls || !record.tool_calls.length)) return { kind: 'turn-completed', id: String(record.step_index ?? ''), text: 'The agent finished its turn. Review the result.', preview: String(record.content || '').slice(-350) };
   return null;
 }
 
@@ -37,6 +43,8 @@ export function nativeActivity(record, agent) {
     if (item.type === 'message' && item.role === 'user') return { kind: 'request', reply: true };
   }
   if (agent === 'claude' && !record.isSidechain) {
+    // A local command can finish while the terminal still looks busy.
+    if (record.type === 'user' && typeof record.message?.content === 'string' && /^\s*<local-command-(?:stdout|stderr)>/.test(record.message.content)) return { kind: 'turn-interrupted' };
     if (record.type === 'user' && !record.isMeta && !startsNoTurn(record)) {
       const content = record.message?.content;
       const interrupted = value => typeof value === 'string' && value.startsWith('[Request interrupted by user');
@@ -48,6 +56,9 @@ export function nativeActivity(record, agent) {
     }
     if (record.type === 'assistant' && record.message?.stop_reason !== 'end_turn') return { kind: 'turn-started' };
   }
+  if (agent === 'antigravity') {
+    if (record.type === 'USER_INPUT' || (record.type === 'PLANNER_RESPONSE' && record.tool_calls?.length)) return { kind: 'turn-started' };
+  }
   return null;
 }
 
@@ -55,14 +66,34 @@ export function nativeActivity(record, agent) {
 // to the native CLI; MR-MAK never modifies them or replaces the user's hooks.
 export function tailNativeFile(file, agent, onEvent, from = 0) {
   let offset = from, partial = '', closed = false, reading = false, decoder = new StringDecoder('utf8');
+  let hydrate = from > 0, unavailable = false;
+  const reset = reason => { if (!closed) onEvent({ kind: 'context-usage', usage: unknownContext(agent, reason) }); };
   const tick = async () => {
     if (closed || reading) return;
     reading = true;
     try {
       const info = await stat(file);
-      if (info.size < offset) { offset = 0; partial = ''; decoder = new StringDecoder('utf8'); }
+      unavailable = false;
+      if (info.size < offset) { offset = 0; partial = ''; decoder = new StringDecoder('utf8'); hydrate = false; reset('waiting'); }
+      if (hydrate) {
+        // Restore only context before the launch boundary. Historic activity must
+        // not become an unread completion on resume. Keep the read bounded.
+        const start = Math.max(0, offset - 4 * 1024 * 1024);
+        const handle = await open(file, 'r');
+        let latest = null;
+        try {
+          const buffer = Buffer.alloc(offset - start);
+          const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
+          const lines = buffer.subarray(0, bytesRead).toString('utf8').split('\n');
+          if (start) lines.shift();
+          lines.pop(); // Ignore a partial record at the launch boundary.
+          for (const line of lines) { try { latest = nativeContext(JSON.parse(line), agent) || latest; } catch { /* Ignore invalid records. */ } }
+        } finally { await handle.close(); }
+        if (latest && !closed) onEvent(latest);
+        hydrate = false;
+      }
       if (info.size === offset) return;
-      if (info.size - offset > 4 * 1024 * 1024) { offset = info.size - 4 * 1024 * 1024; partial = ''; decoder = new StringDecoder('utf8'); }
+      if (info.size - offset > 4 * 1024 * 1024) { offset = info.size - 4 * 1024 * 1024; partial = ''; decoder = new StringDecoder('utf8'); reset('waiting'); }
       const handle = await open(file, 'r');
       try {
         const buffer = Buffer.alloc(info.size - offset);
@@ -71,10 +102,16 @@ export function tailNativeFile(file, agent, onEvent, from = 0) {
         const lines = (partial + decoder.write(buffer.subarray(0, bytesRead))).split('\n');
         partial = lines.pop() || '';
         for (const line of lines) {
-          try { const event = nativeActivity(JSON.parse(line), agent); if (event && !closed) onEvent(event); } catch { /* Partial records are ignored, never guessed. */ }
+          try {
+            const record = JSON.parse(line);
+            const context = nativeContext(record, agent);
+            if (context && !closed) onEvent(context);
+            const event = nativeActivity(record, agent);
+            if (event && !closed) onEvent(event);
+          } catch { /* Partial records are ignored, never guessed. */ }
         }
       } finally { await handle.close(); }
-    } catch { /* CLI may not have created its transcript yet. */ }
+    } catch { if (!unavailable) reset('unavailable'); unavailable = true; /* CLI may not have created its transcript yet. */ }
     finally { reading = false; }
   };
   const timer = setInterval(tick, 400); timer.unref(); tick();

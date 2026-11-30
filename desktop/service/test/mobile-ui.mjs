@@ -243,6 +243,7 @@ try {
   await speechProvider.selectOption('local'); await expect(speechProvider).toHaveValue('local');
   await phone.getByText(/Local Whisper needs setup on your computer/).waitFor();
   await speechProvider.selectOption('openrouter'); await expect(speechProvider).toHaveValue('openrouter');
+  await phone.getByRole('group', { name: 'Notifications', exact: true }).waitFor();
   await phone.getByRole('button', { name: 'Install Mr. Свин', exact: true }).click();
   assert.equal(await phone.evaluate(() => window.installCalls), 1);
   await phone.getByRole('button', { name: 'Phone settings' }).click();
@@ -263,6 +264,21 @@ try {
   const desktopSelected = (await (await fetch(`${service.origin}/api/bootstrap`, { headers: { Authorization: `Bearer ${service.token}` } })).json()).selectedId;
   await phone.getByRole('button', { name: /Research ideas/ }).click();
   await phone.getByRole('heading', { name: 'Ready for review' }).waitFor();
+  // The phone reports the chat it shows, so a notification for it is skipped, and stops when hidden.
+  await expect.poll(() => service.mobile.watching(ids[1])).toBe(true);
+  assert.equal(service.mobile.watching(ids[0]), false);
+  await phone.evaluate(() => { window.testVisibility = 'hidden'; document.dispatchEvent(new Event('visibilitychange')); });
+  await expect.poll(() => service.mobile.watching(ids[1])).toBe(false);
+  await phone.evaluate(() => { window.testVisibility = 'visible'; document.dispatchEvent(new Event('visibilitychange')); });
+  await expect.poll(() => service.mobile.watching(ids[1])).toBe(true);
+  await phone.waitForFunction(() => !document.querySelector('.mobile-offline'));
+  // The bell mutes this chat's notifications for every paired phone.
+  const bell = phone.locator('.mobile-chat-tools').getByRole('button', { name: 'Mute notifications', exact: true });
+  await expect(bell).toHaveAttribute('aria-pressed', 'false');
+  await bell.click(); await expect(bell).toHaveAttribute('aria-pressed', 'true');
+  assert.deepEqual(service.mobile.push.muted(), [ids[1]]);
+  await bell.click(); await expect(bell).toHaveAttribute('aria-pressed', 'false');
+  assert.deepEqual(service.mobile.push.muted(), []);
   const modeButtons = phone.getByRole('group', { name: 'Conversation view' });
   async function swipeModes(dx, dy = 0, clickIndex = -1) {
     await modeButtons.evaluate((node, { dx, dy, clickIndex }) => {
@@ -433,11 +449,11 @@ try {
   await phone.locator('.mobile-activity-status.working').waitFor();
   assert.equal(await phone.locator('.mobile-worker-hands').evaluate(node => getComputedStyle(node).animationName), 'mobile-worker-type');
   const modeLayout = await phone.locator('.mobile-chat-tools').evaluate(node => {
-    const segment = node.querySelector('.mobile-segment').getBoundingClientRect(), status = node.querySelector('.mobile-activity-status').getBoundingClientRect();
+    const segment = node.querySelector('.mobile-segment').getBoundingClientRect(), bell = node.querySelector('.mobile-chat-mute').getBoundingClientRect(), status = node.querySelector('.mobile-activity-status').getBoundingClientRect();
     const buttons = [...node.querySelectorAll('.mobile-segment button')].map(button => button.getBoundingClientRect().width);
-    return { gap: status.left - segment.right, widths: buttons };
+    return { gap: bell.left - segment.right, statusGap: status.left - bell.right, widths: buttons };
   });
-  assert.ok(Math.abs(modeLayout.gap - 8) < 1); assert.ok(Math.abs(modeLayout.widths[0] - modeLayout.widths[1]) < 1);
+  assert.ok(Math.abs(modeLayout.gap - 8) < 1); assert.ok(Math.abs(modeLayout.statusGap - 8) < 1); assert.ok(Math.abs(modeLayout.widths[0] - modeLayout.widths[1]) < 1);
   await phone.screenshot({ path: path.join(repo, 'phone-working.png') });
   await phone.emulateMedia({ reducedMotion: 'reduce' });
   assert.equal(await phone.locator('.mobile-worker-hands').evaluate(node => getComputedStyle(node).animationName), 'none');
@@ -487,6 +503,42 @@ try {
   assert.ok(await nearBottom());
   service.mobile.transcripts.read = readerBeforeScroll;
   await phone.waitForFunction(() => document.querySelectorAll('.mobile-message').length === 5);
+
+  // Terminal menus answered from the phone: an approval, then Claude Code's
+  // multiple choice, whose boxes change in the page until Submit sends them.
+  const readScreen = service.sessions.read.bind(service.sessions);
+  let menu = { focus: 0 };
+  const menuScreen = () => menu.checked
+    ? ['│ Which checks should run?', '', ...['Unit', 'Browser', 'Type something'].map((label, i) => `${menu.focus === i ? '❯' : ' '} ${i + 1}. [${menu.checked[i] ? '✔' : ' '}] ${label}`), `${menu.focus === 3 ? '❯' : ' '}    Submit`, '', 'Enter to select · Tab/Arrow keys to navigate · Esc to cancel'].join('\n')
+    : ['Allow command?', '$ npm test', '', ...['Yes, proceed', 'No'].map((label, i) => `${menu.focus === i ? '❯' : ' '} ${i + 1}. ${label}`), 'Press enter to confirm'].join('\n');
+  service.sessions.read = async (id, lines) => menu ? { screen: menuScreen() } : readScreen(id, lines);
+  const menuWrites = [], writers = ids.map(id => {
+    const process = service.sessions.get(id).process, write = process.write;
+    process.write = data => {
+      if (!menu) return write(data);
+      menuWrites.push(data);
+      if (data === '\x1b[B') menu.focus++;
+      if (data === '\x1b[A') menu.focus--;
+      if (data === ' ' && menu.checked) menu.checked[menu.focus] = !menu.checked[menu.focus];
+      if (data === '\r') menu = menu.checked ? null : { focus: 0, checked: [false, false, false] };
+    };
+    return () => { process.write = write; };
+  });
+  await phone.locator('.conversation-prompt pre').getByText('$ npm test').waitFor();
+  await phone.getByRole('button', { name: '2 No', exact: true }).click();
+  await phone.getByRole('checkbox', { name: /Browser/ }).waitFor();
+  assert.deepEqual(menuWrites, ['\x1b[B', '\r']);
+  await expect(phone.getByRole('button', { name: /Type something/ })).toBeDisabled();
+  await phone.getByRole('checkbox', { name: /Browser/ }).click();
+  await expect(phone.getByRole('checkbox', { name: /Browser/ })).toHaveAttribute('aria-checked', 'true');
+  assert.equal(menuWrites.length, 2, 'Checking a box on the phone sends no keys');
+  const option = await phone.getByRole('checkbox', { name: /Unit/ }).boundingBox();
+  assert.ok(option.height >= 44 && option.x >= 0 && option.x + option.width <= phone.viewportSize().width, 'Menu options are thumb-sized and on screen');
+  await phone.locator('.conversation-prompt').screenshot({ path: path.join(repo, 'phone-multiple-choice.png') });
+  await phone.getByRole('button', { name: 'Submit · 1', exact: true }).click();
+  await phone.locator('.conversation-prompt').waitFor({ state: 'detached' });
+  assert.deepEqual(menuWrites.slice(2), ['\x1b[B', ' ', '\x1b[B', '\x1b[B', '\r']);
+  service.sessions.read = readScreen; for (const restore of writers) restore();
 
   assert.deepEqual(ids.map(id => ({ cols: service.sessions.get(id).cols, rows: service.sessions.get(id).rows })), dimensions);
   assert.equal((await (await fetch(`${service.origin}/api/bootstrap`, { headers: { Authorization: `Bearer ${service.token}` } })).json()).selectedId, desktopSelected);
@@ -582,9 +634,18 @@ try {
   assert.equal(await input.inputValue(), 'Keep this draft while I switch chats.');
 
   const beforeKeys = writes.length;
-  for (const name of ['Arrow left', 'Arrow up', 'Arrow down', 'Arrow right']) await phone.getByRole('button', { name, exact: true }).click();
-  await phone.waitForTimeout(100);
-  assert.deepEqual(writes.slice(beforeKeys), ['\x1b[D', '\x1b[A', '\x1b[B', '\x1b[C'].map(data => ({ id: ids[1], data })));
+  const arrowKeys = [['Arrow left', '\x1b[D'], ['Arrow up', '\x1b[A'], ['Arrow down', '\x1b[B'], ['Arrow right', '\x1b[C']];
+  for (const [index, [name]] of arrowKeys.entries()) {
+    // A tap only dispatches input; delivery happens asynchronously over HTTP.
+    // Wait for each reply and verify the exact terminal writes, even on a slow runner.
+    const [response] = await Promise.all([
+      phone.waitForResponse(response => response.url().endsWith(`/mobile/api/sessions/${ids[1]}/key`) && response.request().method() === 'POST'),
+      phone.getByRole('button', { name, exact: true }).tap(),
+    ]);
+    assert.equal(response.status(), 200, `${name} is accepted`);
+    assert.deepEqual(await response.json(), { delivered: true });
+    assert.deepEqual(writes.slice(beforeKeys), arrowKeys.slice(0, index + 1).map(([, data]) => ({ id: ids[1], data })), `${name} is delivered once, in order`);
+  }
   for (const width of [320, 390]) {
     await phone.setViewportSize({ width, height: 844 });
     await expect.poll(() => phone.locator('.mobile-terminal-reader').evaluate(node => node.scrollWidth - node.clientWidth), { message: `Wrapped terminal needs no horizontal scrolling at ${width}px` }).toBeLessThanOrEqual(1);
@@ -620,16 +681,16 @@ try {
   await phone.getByRole('button', { name: /A useful report/ }).click();
   const frame = phone.frameLocator('iframe'); await frame.getByRole('heading', { name: 'Report ready' }).waitFor();
   // Returning from Chats remounts the header menu above an already composited
-  // iframe. A visible menu must receive both clicks and taps, and stay on screen.
+  // iframe. Use the phone's touch input and keep its menu on screen at each size.
   for (const width of [320, 390, 768]) {
     await phone.setViewportSize({ width, height: 844 });
     for (let round = 0; round < 4; round++) {
       await phone.getByRole('button', { name: 'Chats', exact: true }).click();
       await phone.getByRole('button', { name: 'Results', exact: true }).click();
-      await phone.getByLabel('Select report page', { exact: true }).click();
+      await phone.getByLabel('Select report page', { exact: true }).tap();
       const menuBox = await phone.locator('.mobile-page-menu').boundingBox();
       assert.ok(menuBox && menuBox.x >= 0 && menuBox.x + menuBox.width <= width, `Report menu stays in bounds at ${width}px`);
-      await phone.getByRole('button', { name: 'Plan', exact: true }).click();
+      await phone.getByRole('button', { name: 'Plan', exact: true }).tap();
       await phone.getByRole('heading', { name: 'Mobile plan' }).waitFor();
       await phone.getByLabel('Select report page', { exact: true }).tap();
       await phone.getByRole('button', { name: 'Report', exact: true }).tap();
@@ -637,9 +698,9 @@ try {
     }
   }
   await phone.setViewportSize({ width: 390, height: 844 });
-  await phone.getByLabel('Select report page', { exact: true }).click();
+  await phone.getByLabel('Select report page', { exact: true }).tap();
   await phone.screenshot({ path: path.join(repo, 'phone-report-menu.png') });
-  await phone.getByLabel('Select report page', { exact: true }).click();
+  await phone.getByLabel('Select report page', { exact: true }).tap();
   await frame.getByAltText('Report image', { exact: true }).click();
   await frame.getByRole('dialog', { name: 'Image preview' }).waitFor();
   const downloadEvent = phone.waitForEvent('download'); await frame.getByRole('link', { name: 'Download', exact: true }).click();
@@ -670,6 +731,18 @@ try {
   assert.equal(await frame.locator('#nested-scroll').evaluate(node => node.scrollTop), 180);
 
   // Attach navigation only, freeze it for retries, and keep the transcript readable.
+  // Capture this transition's event order on slower CI browsers without adding
+  // waits or changing the interaction under test. Only synthetic fixture data.
+  await phone.evaluate(() => {
+    window.testMenuTrace = [];
+    const record = value => { window.testMenuTrace.push({ at: Math.round(performance.now()), ...value }); if (window.testMenuTrace.length > 50) window.testMenuTrace.shift(); };
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) { if (key === 'mrmak.mobile.workspace') record({ type: 'selection', value }); return original.call(this, key, value); };
+    for (const type of ['pointerdown', 'pointerup', 'click', 'toggle']) document.addEventListener(type, event => {
+      const target = event.target, menu = document.querySelector('.mobile-page-picker');
+      record({ type, pointer: event.pointerType, target: target.tagName, label: target.closest('button,summary')?.getAttribute('aria-label') || target.textContent?.slice(0, 40), menuContains: menu?.contains(target), menuOpen: menu?.open });
+    }, true);
+  });
   const contextRoute = `/mobile/api/sessions/${ids[1]}/send`, contextPayloads = [];
   const originalSubmit = service.mobile.submit;
   service.mobile.submit = function (device, id, data) { if (id === ids[1]) contextPayloads.push(structuredClone(data)); return originalSubmit.call(this, device, id, data); };
@@ -685,8 +758,8 @@ try {
   assert.match(deliveredContext, /Do not read, open, or investigate this Workspace merely because this note is attached/);
   assert.ok(!deliveredContext.includes('/mobile/view/') && !deliveredContext.includes('Report ready'), 'No grant URL or report content is copied');
   await phone.getByRole('button', { name: 'Results', exact: true }).click();
-  await phone.getByLabel('Select report page', { exact: true }).click();
-  await phone.getByRole('button', { name: 'Plan', exact: true }).click(); await phone.getByRole('heading', { name: 'Mobile plan' }).waitFor();
+  await phone.getByLabel('Select report page', { exact: true }).tap();
+  await phone.getByRole('button', { name: 'Plan', exact: true }).tap(); await phone.getByRole('heading', { name: 'Mobile plan' }).waitFor();
   await phone.getByRole('button', { name: 'Chats', exact: true }).click(); await reloadPhone();
   await phone.getByRole('button', { name: 'Retry', exact: true }).waitFor();
   await restoreReplies(phone, contextRoute);
@@ -711,8 +784,8 @@ try {
   service.mobile.transcripts.read = contextReader;
   await phone.getByRole('button', { name: 'Results', exact: true }).click();
   await phone.getByRole('heading', { name: 'Mobile plan' }).waitFor();
-  await phone.getByLabel('Select report page', { exact: true }).click();
-  await phone.getByRole('button', { name: 'Report', exact: true }).click();
+  await phone.getByLabel('Select report page', { exact: true }).tap();
+  await phone.getByRole('button', { name: 'Report', exact: true }).tap();
   await frame.getByRole('heading', { name: 'Report ready' }).waitFor();
 
   // Pull to refresh reloads the report only from the top, and keeps its page.
@@ -742,8 +815,8 @@ try {
   assert.equal(await frame.locator('body').evaluate(() => location.hash), '#chapter-two');
   await expect(phone.locator('.mobile-pull-refresh')).toHaveCount(0);
 
-  await phone.getByLabel('Select report page', { exact: true }).click();
-  await phone.getByRole('button', { name: 'Plan', exact: true }).click(); await phone.getByRole('heading', { name: 'Mobile plan' }).waitFor();
+  await phone.getByLabel('Select report page', { exact: true }).tap();
+  await phone.getByRole('button', { name: 'Plan', exact: true }).tap(); await phone.getByRole('heading', { name: 'Mobile plan' }).waitFor();
   await phone.locator('.mobile-report-markdown').evaluate(node => { node.scrollTop = 350; node.dispatchEvent(new Event('scroll')); });
   await phone.getByRole('button', { name: 'Chats', exact: true }).click();
   await expect(stableDraft).toBeVisible();
@@ -758,17 +831,17 @@ try {
     await phone.setViewportSize({ width, height: 844 });
     assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false, `No page overflow at ${width}px`);
   }
-  await phone.getByLabel('Select report page', { exact: true }).click();
-  await phone.getByRole('button', { name: 'Close report', exact: true }).click();
+  await phone.getByLabel('Select report page', { exact: true }).tap();
+  await phone.getByRole('button', { name: 'Close report', exact: true }).tap();
   await phone.getByRole('button', { name: /A useful report/ }).click();
   await phone.getByRole('heading', { name: 'Mobile plan' }).waitFor();
-  await phone.getByLabel('Select report page', { exact: true }).click();
-  await phone.getByRole('button', { name: 'Report', exact: true }).click();
+  await phone.getByLabel('Select report page', { exact: true }).tap();
+  await phone.getByRole('button', { name: 'Report', exact: true }).tap();
   await frame.getByRole('heading', { name: 'Report ready' }).waitFor();
   await phone.getByRole('button', { name: 'Results', exact: true }).click();
   await frame.getByRole('heading', { name: 'Report ready' }).waitFor();
-  await phone.getByLabel('Select report page', { exact: true }).click();
-  await phone.getByRole('button', { name: 'Close report', exact: true }).click();
+  await phone.getByLabel('Select report page', { exact: true }).tap();
+  await phone.getByRole('button', { name: 'Close report', exact: true }).tap();
   await phone.getByRole('heading', { name: 'Workspace', exact: true }).waitFor();
   const listRefresh = phone.waitForRequest(request => request.url().endsWith('/mobile/api/reports'));
   await pullDown(phone.locator('.mobile-results-list'), 200);
@@ -805,6 +878,16 @@ try {
   await phone.getByRole('button', { name: 'Retry', exact: true }).click(); await phone.getByText('Delivered to terminal', { exact: true }).waitFor();
   assert.equal(writes.length - legacyBefore, 2, 'Pre-update pending drafts remain compatible with delivery receipts');
   assert.equal(writes[legacyBefore].data, '\x1b[200~An older pending draft.\x1b[201~');
+  // A tapped notification opens its chat: by address in a new window, by a service worker message in an open one.
+  await phone.getByRole('button', { name: 'Back to chats', exact: true }).click();
+  await expect.poll(() => service.mobile.watching(ids[1])).toBe(false);
+  await phone.evaluate(id => { location.hash = `chat=${id}`; }, ids[0]); await reloadPhone();
+  await phone.getByRole('heading', { name: 'Game animations', exact: true }).waitFor();
+  assert.equal(await phone.evaluate(() => location.hash), '');
+  await expect.poll(() => service.mobile.watching(ids[0])).toBe(true);
+  await phone.getByRole('button', { name: 'Back to chats', exact: true }).click();
+  await phone.evaluate(id => navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { type: 'open-chat', chat: id } })), ids[1]);
+  await phone.getByRole('heading', { name: 'Research ideas', exact: true }).waitFor();
   // Close the selected desktop chat from the phone, then resume it from History.
   // Only the launch is stubbed; closing/persistence/selection use the real service.
   await phone.getByRole('button', { name: 'Chats', exact: true }).click();
@@ -841,7 +924,7 @@ try {
   assert.equal(service.sessions.get(ids[0]).status, 'running'); assert.equal(service.sessions.get(ids[1]).status, 'running');
   if (navigationCancellations.length) console.log(`Expected WebKit read cancellations during reload: ${navigationCancellations.length}`);
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ ok: true, fixture: repo, checks: ['Workspace context follows card/tab/page and section', 'navigation-only references; no report content or grant URLs', 'context frozen across lost reply, page change and reload', 'automatic context excluded from display and read aloud', 'cleared selection, slash commands and pre-update pending drafts', 'QR + desktop approval', 'independent views and PTY sizes', 'microphone permission / record / stop / cancel', 'dictation never auto-sends', 'saved recording recovery after reload and chat switch', 'lost transcription reply reuses provider result', 'lost reply / retry once', 'drafts per chat', 'offline recovery', 'image attachment', 'sandboxed report + image download', 'Markdown preview', 'long-link chat cards at 320/360/393/430/768px', '360/390/768px report layout', 'four terminal arrows and touch targets', 'close confirmation / desktop tab sync / History resume / draft retention', 'device revocation'] }));
+  console.log(JSON.stringify({ ok: true, fixture: repo, checks: ['Workspace context follows card/tab/page and section', 'navigation-only references; no report content or grant URLs', 'context frozen across lost reply, page change and reload', 'automatic context excluded from display and read aloud', 'cleared selection, slash commands and pre-update pending drafts', 'QR + desktop approval', 'independent views and PTY sizes', 'microphone permission / record / stop / cancel', 'dictation never auto-sends', 'saved recording recovery after reload and chat switch', 'lost transcription reply reuses provider result', 'lost reply / retry once', 'drafts per chat', 'offline recovery', 'image attachment', 'sandboxed report + image download', 'Markdown preview', 'long-link chat cards at 320/360/393/430/768px', '360/390/768px report layout', 'four terminal arrows and touch targets', 'viewed chat reported and cleared when hidden', 'chat mute bell', 'notification opens its chat by address or message', 'close confirmation / desktop tab sync / History resume / draft retention', 'device revocation'] }));
 } catch (error) {
   if (diagnosticPhone) {
     const state = await diagnosticPhone.evaluate(() => ({
@@ -849,7 +932,7 @@ try {
       report: document.querySelector('.mobile-results')?.textContent?.slice(0, 800),
       headings: [...document.querySelectorAll('h1,h2')].map(node => node.textContent),
     })).catch(() => null);
-    console.error(JSON.stringify({ mobileFailure: state, reportResponses }));
+    console.error(JSON.stringify({ mobileFailure: state, reportResponses, menuTrace: await diagnosticPhone.evaluate(() => window.testMenuTrace).catch(() => null) }));
     await diagnosticPhone.screenshot({ path: path.join(repo, 'failure.png') }).catch(() => {});
   }
   throw error;

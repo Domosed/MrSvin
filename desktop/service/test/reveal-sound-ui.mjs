@@ -3,6 +3,7 @@
 // and waiting tones. No CLI is started and no sound device is used.
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, realpath, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect } from '@playwright/test';
@@ -11,7 +12,7 @@ import { launchBrowser } from './browser.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 await mkdir(path.join(root, '.cache'), { recursive: true });
-const repo = await realpath(await mkdtemp(path.join(root, '.cache/reveal-sound-ui-')));
+const repo = await realpath(await mkdtemp(path.join(os.tmpdir(), 'reveal-sound-ui-')));
 await mkdir(path.join(repo, 'workspace')); await mkdir(path.join(repo, '.mrmak'));
 await writeFile(path.join(repo, 'workspace/workspace.json'), '{"entities":[]}');
 const model = path.join(repo, 'models', 'Hero.blend'), notes = path.join(repo, 'docs', 'notes.md');

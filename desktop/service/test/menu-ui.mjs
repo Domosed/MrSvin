@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { createService } from '../server.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+await mkdir(path.join(root, '.cache'), { recursive: true });
 const repo = await mkdtemp(path.join(root, '.cache/menu-ui-'));
 await mkdir(path.join(repo, 'workspace'), { recursive: true });
 await writeFile(path.join(repo, 'workspace/workspace.json'), JSON.stringify({ entities: [] }));
@@ -28,6 +29,14 @@ try {
   const edge = box => box.x + box.width, menuBox = await menu.boundingBox(), dock = await page.locator('.voice-dock.chats .voice-controls').boundingBox(), first = await actions.boundingBox();
   assert.ok(520 - edge(menuBox) <= 12, 'Menu sits in the right corner');
   assert.ok(edge(dock) <= first.x, 'The voice dock does not cover the header buttons');
+  for (const width of [380, 520]) {
+    await page.setViewportSize({ width, height: 700 });
+    const voice = await page.locator('.voice-dock.chats .voice-controls').boundingBox(), buttons = await actions.boundingBox();
+    assert.ok(edge(voice) <= buttons.x, `Header buttons clear the voice dock at ${width}px`);
+    await page.getByRole('button', { name: 'Chat appearance', exact: true }).click();
+    await page.getByLabel('Chat theme', { exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+  }
   await menu.click();
   const item = page.getByRole('menuitem');
   assert.deepEqual(await item.allTextContents(), ['Save all chats and restart']);

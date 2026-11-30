@@ -4,6 +4,6 @@
 .app-menu-confirm{padding:7px 9px 6px;font-size:11px;line-height:1.5}.app-menu-confirm p{margin:0 0 8px;color:#b9bac5}.app-menu-confirm .app-menu-warning{color:#eeb1b6}
 .app-menu-confirm>div{display:flex;gap:6px}.app-menu-confirm button{border:1px solid #ffffff12;background:#ffffff07;border-radius:6px;font-size:11px;padding:7px 11px}.app-menu-confirm button:hover{background:#ffffff0e}.app-menu-confirm button:disabled{opacity:.6}
 .app-menu-confirm .app-menu-go{background:#e8a4b5;border-color:#f1b4c3;color:#231b20!important}.app-menu-confirm .app-menu-go:hover{background:#f0b7c5}
-/* Clear the mobile, pin, Workspace and menu buttons in the Chats header. */
-.voice-dock.chats.chats{right:151px}.voice-dock.chats.chats .voice-panel{margin-right:-104px}
-@media(max-width:400px){.voice-dock.chats.chats{right:147px}}
+/* Clear appearance, mobile, pin, Workspace and menu in the Chats header. */
+.voice-dock.chats.chats{right:187px}.voice-dock.chats.chats .voice-panel{margin-right:-140px}
+@media(max-width:400px){.voice-dock.chats.chats{right:183px}}

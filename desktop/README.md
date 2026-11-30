@@ -34,8 +34,9 @@ delayed first prompts, and reads bounded metadata records larger than one small
 buffer. Closing or resuming a tab can recover a missing ID from its exact Mr. Mak
 origin marker. Shared working directories alone are not proof of ownership.
 
-New Codex and Claude chats default to `xhigh`; explicit saved effort choices are
-preserved. Terminal URLs and OSC 8 links use xterm link handlers. New-window
+New Codex, Claude and Antigravity chats default to `xhigh`; explicit saved effort
+choices are preserved. Settings and New chat offer a default reasoning-effort
+picker for subsequent chats. Terminal URLs and OSC 8 links use xterm link handlers. New-window
 requests from both app windows open HTTP(S) links in the system default browser
 (the Windows shell association, `open` on macOS, `xdg-open` on Linux), while the
 current app view stays open.
@@ -51,7 +52,7 @@ missing folders are skipped. Pins are saved in `settings.pinnedProjects`. A phon
 may start a chat only in a listed folder. The voice coordinator uses the same list
 through `list_projects`.
 
-Claude and Codex chats can switch between Terminal and Conversation. Conversation
+Claude, Codex, Antigravity and OpenCode chats can switch between Terminal and Conversation. Conversation
 reads the same native transcript as the phone, sends a prompt through the PTY with
 bracketed paste and Enter, and serves media through short-lived `/media/` grants
 bound to one chat. A new chat opens in Terminal until it has a conversation, since
@@ -77,8 +78,11 @@ Git). The new chat uses the same agent, folder, permission and effort settings a
 receives one first-message argument naming that file. Claude also receives
 `--add-dir` for the handoff folder. Nothing changes in the original chat.
 
-`settings.groupTabsByProject` groups open tabs by working folder. A group keeps
-the position of its first tab; tabs reorder only within their project.
+
+**Group tabs by project** in the Chat header organises open tabs into named
+groups by working folder. Existing project grouping and its saved order migrate
+automatically to the 0.5.2 group model. Drag a group or use Alt+Left/Right on its
+header to reorder it; right-click offers the native group controls.
 
 Ctrl+click sends the link to `POST /api/open-link` instead, and `links.mjs`
 opens it in the alternate browser: `MRMAK_ALT_BROWSER` from `.env` (a path or a
@@ -171,6 +175,34 @@ both mouse tracking and the requested SGR encoding, including saved screens,
 so switching tabs or reconnecting does not disable its mouse wheel. Classic
 Claude and Codex continue using local terminal scrollback.
 
+## The model menu
+
+The chat footer's "Opus · high" chip opens a menu with Claude Code's models
+(from its model catalog cache, with the `opus`, `sonnet` and `haiku` aliases as
+the fallback) and effort levels. `POST /api/sessions/:id/model` pastes
+`/model <id>` or `/effort <level>`: with an argument the CLI opens no picker.
+Mid-conversation Claude Code may ask "Switch model?" or "Change effort level?"
+because the prompt cache is lost. That warning belongs to the switch the person
+just chose, so the service confirms it once (`cacheWarning` in
+`chat-models.mjs`), hides it from Conversation meanwhile and keeps waiting for
+the result. A confirmation a PreModelSwitch hook asks for is left to the person.
+
+A change counts only once Claude Code prints its success line ("Set model to",
+"Set effort level to"). A refusal such as "Failed to validate model", "Kept
+model as" (the switch was declined), or no confirmation within 8 seconds, keeps
+the previous model or effort:
+nothing is saved, `/effort` is not sent after an unconfirmed `/model`, and the
+answer is `applied: false` with a `note` the menu shows. Confirmed parts are kept
+on the chat (`--model`/`--effort` on resume) and per project in
+`<state>/chat-models.json` for new chats there. Other CLIs change models only in
+their own picker, which the menu opens in Terminal.
+
+To show a `/model` or `/effort` typed in the terminal too, each Claude chat starts
+with `--settings <state>/claude-status/<chat>.settings.json`, whose status line
+runs `claude-statusline.mjs`. It saves only the live model and effort and prints
+nothing. A status line in the person's user or project settings is left in place;
+the footer then reads the transcript's model and the confirmed choice.
+
 ## Local microphone dictation
 
 Desktop chats, the Mak composer and paired mobile chats support free local Whisper
@@ -178,6 +210,30 @@ dictation. Follow [setup and review behavior](../docs/mobile-access.md#voice-inp
 The local engine is the default. Choose Free/Paid/Off in the top-right phone
 button (**Phone settings**) or **Settings → Speech-to-text**. The choice is saved
 and shared with paired phones. Paid providers require an API key on the computer.
+
+## Workspace and Chat themes
+
+Settings → Appearance offers independent **Workspace theme** and **Chat theme**
+choices. Chat also has an Appearance button in its header. Thirteen named palettes
+are available, alongside Dark, Light and System. **Codex / ChatGPT**,
+**Antigravity** and **Claude Code** take visual inspiration from those tools;
+they are not exact copies. The other five families each offer a light and dark option:
+
+| Family | Light | Dark |
+| --- | --- | --- |
+| Nordic | Fjord | Polar Night |
+| Forest | Botanical | Moss & Brass |
+| Sandstone | Clay | Desert Night |
+| Ocean | Sea Glass | Harbor |
+| Plum | Orchid Paper | Velvet |
+
+Existing family preferences select Fjord, Moss & Brass, Clay, Harbor and Velvet
+respectively. Both approved variants are selectable by their family and name.
+
+Selections are saved and synchronised across open windows. Workspace also themes
+standard reports; custom artwork and games retain their colours. Chat themes apply
+to Conversation and Terminal without restarting a CLI or losing a draft. Terminal
+text has a minimum contrast ratio of 4.5; Original and Focus remain separate choices.
 
 ## Terminal appearance
 
@@ -236,6 +292,26 @@ Root-session identity is captured from an actual native event, not inferred from
 a shared working directory. Resume passes `--session` with that recorded ID.
 A launch-specific marker prevents stale events from changing a new terminal's
 activity. Native CLI history must remain on disk for conversation restoration.
+
+## Files: Git state, agent activity, diffs and size maps
+
+The Files tab shows each file's Git state (`M`, `A`, `D`, `R`, `U`, `!`) with its
+changed lines, a dot on folders holding changes, and the branch with ahead and
+behind (`file-insights.mjs`, `git status --porcelain -z` and `git diff HEAD
+--numstat`). Rows the selected chat's agent read glow purple and rows it wrote
+orange, from Claude's Read/Edit/Write tools and the files Codex patches; the eye
+button follows the agent, opening the folders down to each new file. A changed
+file has a diff button; a folder has a size map (squarified, by bytes, with
+changed entries outlined). Deep folders keep indenting in smaller steps past level
+six, with a guide line per open folder.
+
+All of this only reads. Git runs without a shell, with `--no-optional-locks`,
+`core.fsmonitor=false`, `--no-ext-diff`, `--no-textconv`, every configured
+filter driver blanked and `--ignore-submodules=dirty`, so a repository's own
+config cannot run hooks or drivers, and nothing rewrites its index. A submodule
+shows as changed only when its commit moves. Each
+call has a 15 s limit; a diff is cut at 1 MB, an untracked file is shown only up
+to 1 MB, and a size map stops at 40,000 files or 4 s and says it is partial.
 
 ## Checks
 

@@ -1,18 +1,23 @@
-import { useCallback, useEffect, useState } from 'react'
-import { api, reportError, selectChat, sendEvent, useDesktop, windowAction } from './client'
-import type { AgentId, ChatSession } from './types'
-import { AgentLogo, Icon, Nose } from './Icons'
+import ContextUsage from './ContextUsage'
+import { Fragment as ReactFragment, useCallback, useEffect, useRef, useState } from 'react'
+import { api, onServiceEvent, reportError, selectChat, sendEvent, useDesktop, windowAction } from './client'
+import { isClaude, type AgentId, type ChatSession, type Effort } from './types'
+import { Icon, Nose } from './Icons'
+import { defaultEffort, effortAgents, efforts } from './effort'
 import TerminalPane from './TerminalPane'
+import BrowserSettings from '../components/BrowserSettings'
 import SessionLogo from './SessionLogo'
 import { chatActivityLabel } from './chatActivity'
 import ChatTabs from './ChatTabs'
-import { groupCounts, groupNames, orderedChats, projectKey, projectName, tabColors } from './chatOrder'
+import { groupCounts, groupNames, orderedChats, projectGrouped, projectKey, projectName, tabColors } from './chatOrder'
 import HandoffOffer from './HandoffOffer'
 import MobileAccess from './MobileAccess'
 import DictationComposer from './DictationComposer'
 import ProjectPicker from './ProjectPicker'
+import AgentSelect from './AgentSelect'
 import Conversation from './Conversation'
-import { modelLabel, useChatModel } from './chatModel'
+import { useChatStats } from './chatModel'
+import ModelMenu from './ModelMenu'
 import { chatView, hasConversationView, saveChatView, type ChatView } from './chatView'
 import { isMac, isWindows, modKey, modLabel, shortcutLabel } from './platform'
 
@@ -31,15 +36,16 @@ function GroupPicker({ value, groups, onChange }: { value: string | null; groups
   </div>
 }
 import UsagePanel from './UsagePanel'
+import { supportsUsage } from './types'
 import AppMenu from './AppMenu'
 import HistoryDelete from './HistoryDelete'
 import ContextMeter from './ContextMeter'
 import { useChatSounds } from './chatSound'
+import ModelPicker from './ModelPicker'
+import ChatDivider from './ChatDivider'
+import { readSplit, readSplitRatio, resolveSplit, type ChatSplit } from './chatSplit'
 
-// Agents started with a reasoning effort (sessions.mjs); the service accepts medium to max.
-type Effort = NonNullable<ChatSession['effort']>
-const effortAgents: AgentId[] = ['codex', 'claude', 'claude2', 'antigravity']
-const efforts: [Effort, string][] = [['medium', 'Medium'], ['high', 'High'], ['xhigh', 'XHigh'], ['max', 'Max']]
+const modelAgents: AgentId[] = ['codex', 'claude', 'claude2']
 
 function NewChat({ close }: { close: () => void }) {
   const state = useDesktop()
@@ -47,7 +53,8 @@ function NewChat({ close }: { close: () => void }) {
   const [name, setName] = useState('')
   const [cwd, setCwd] = useState(state.repo)
   const [bypass, setBypass] = useState(state.settings.defaultBypass)
-  const [effort, setEffort] = useState<Effort>(state.settings.defaultEffort || 'xhigh')
+  const [effort, setEffort] = useState<Effort>(state.settings.defaultEffort || defaultEffort)
+  const [models, setModels] = useState<Partial<Record<AgentId, string>>>(state.settings.defaultModels || {})
   const [resumeId, setResumeId] = useState('')
   const [group, setGroup] = useState<string | null>(() => state.sessions.find(item => item.id === state.selectedId)?.group || null)
   const [busy, setBusy] = useState(false)
@@ -56,23 +63,30 @@ function NewChat({ close }: { close: () => void }) {
     event.preventDefault(); setBusy(true); setError('')
     try {
       const reasoning = effortAgents.includes(agent) ? effort : undefined
-      const session = await api<ChatSession>('/sessions', { agent, name: name.trim() || undefined, cwd, bypass, effort: reasoning, resumeId: resumeId.trim() || undefined, group: group || undefined })
-      await api('/settings', { defaultAgent: agent, defaultBypass: bypass, ...(reasoning && { defaultEffort: reasoning }) })
+      const model = modelAgents.includes(agent) ? models[agent]?.trim() : undefined
+      const session = await api<ChatSession>('/sessions', { agent, name: name.trim() || undefined, cwd, bypass, effort: reasoning, model, resumeId: resumeId.trim() || undefined, group: group || undefined })
+      await api('/settings', { defaultAgent: agent, defaultBypass: bypass, ...(reasoning && { defaultEffort: reasoning }), ...(model !== undefined && { defaultModels: { [agent]: model } }) })
       selectChat(session.id); close()
     } catch (err) { setError(err instanceof Error ? err.message : String(err)); setBusy(false) }
   }
-  return <div className="desk-scrim" onClick={close}><form className="desk-dialog" onClick={event => event.stopPropagation()} onSubmit={launch}>
-    <div className="desk-dialog-heading"><div><span className="desk-eyebrow">A PLACE FOR THE NEXT THING</span><h2>New chat</h2></div><button type="button" className="desk-icon" onClick={close} aria-label="Close"><Icon name="close" /></button></div>
-    <div className="agent-picker">{state.agents.map(item => <button type="button" key={item.id} className={`agent-choice ${agent === item.id ? 'selected' : ''}`} onClick={() => setAgent(item.id)} disabled={!item.available} style={{ '--agent-color': item.color } as React.CSSProperties}><span className="agent-mark"><AgentLogo agent={item.id} size={23} /></span><span>{item.label}<small>{item.available ? item.id === 'claude2' ? 'Отдельный аккаунт' : item.id === 'shell' ? 'Local terminal' : item.id === 'opencode' ? 'Your providers' : 'Your CLI account' : 'Not installed'}</small></span>{agent === item.id && <span className="choice-check">✓</span>}</button>)}</div>
-    {agent === 'antigravity' && <p className="desk-muted">Sign in to Google in the terminal, then use /model to choose an available model. Access and usage limits come from your Google account or API billing.</p>}
-    {agent === 'claude2' && <p className="desk-muted">Отдельный профиль Claude. При первом запуске войдите во второй аккаунт. Файлы проектов доступны обоим профилям.</p>}
-    <label className="desk-field">Chat name <small>English only</small><input autoFocus placeholder="e.g. Dream Game · animations" value={name} onChange={event => setName(event.target.value)} maxLength={100} /></label>
-    <ProjectPicker cwd={cwd} choose={setCwd} />
-    <label className="desk-field">Working folder<input value={cwd} onChange={event => setCwd(event.target.value)} required spellCheck={false} /></label>
-    <div className="desk-field group-field"><span>Group <small>Tabs of a group sit together</small></span><GroupPicker value={group} groups={groupNames(state.sessions)} onChange={setGroup} /></div>
-    {effortAgents.includes(agent) && <div className="desk-field effort-field"><span>Reasoning effort <small>Change it later with /effort{agent === 'codex' ? ' or /model' : ''} in the chat</small></span>
-      <div role="group" aria-label="Reasoning effort">{efforts.map(([value, label]) => <button type="button" key={value} aria-pressed={effort === value} onClick={() => setEffort(value)}>{label}</button>)}</div></div>}
-    {agent !== 'shell' && <><label className="desk-check"><input type="checkbox" checked={bypass} onChange={event => setBypass(event.target.checked)} /><span>{agent === 'opencode' ? 'Auto-approve permission prompts' : 'Bypass agent permission prompts'}<small>{agent === 'opencode' ? 'Explicit deny rules in OpenCode still apply.' : `Same ${isMac ? 'macOS' : isWindows ? 'Windows' : 'user'} account and file access as your usual terminal.`}</small></span></label><details className="desk-details"><summary>Resume an existing CLI conversation</summary><p>For a conversation started outside Mr. Свин, copy its ID from your CLI's session details or resume picker. Chats created here return automatically.</p><label className="desk-field">Native session ID<input value={resumeId} onChange={event => setResumeId(event.target.value)} placeholder="Optional session ID" /></label></details></>}
+  const effortName = efforts.find(([value]) => value === effort)?.[1]
+  const options = [projectName(cwd), group, effortAgents.includes(agent) ? effortName : null, resumeId.trim() ? 'resume' : null].filter(Boolean).join(' · ')
+  return <div className="desk-scrim" onClick={close}><form className="desk-dialog new-chat-dialog" onClick={event => event.stopPropagation()} onSubmit={launch}>
+    <div className="desk-dialog-heading"><h2>New chat</h2><button type="button" className="desk-icon" onClick={close} aria-label="Close"><Icon name="close" /></button></div>
+    <input className="new-chat-name" autoFocus aria-label="Chat name, in English" placeholder="Chat name · e.g. Dream Game · animations" value={name} onChange={event => setName(event.target.value)} maxLength={100} />
+    <AgentSelect agents={state.agents} value={agent} onChange={setAgent} />
+    {agent !== 'shell' && <label className="desk-check"><input type="checkbox" checked={bypass} onChange={event => setBypass(event.target.checked)} /><span>{agent === 'opencode' ? 'Auto-approve permission prompts' : 'Bypass agent permission prompts'}<small>{agent === 'opencode' ? 'Explicit deny rules in OpenCode still apply.' : `Same ${isMac ? 'macOS' : isWindows ? 'Windows' : 'user'} account and file access as your usual terminal.`}</small></span></label>}
+    <details className="desk-details new-chat-advanced">
+      <summary><span>More options</span><small title={cwd}>{options}</small></summary>
+      <ProjectPicker cwd={cwd} choose={setCwd} />
+      <label className="desk-field">Working folder<input value={cwd} onChange={event => setCwd(event.target.value)} onInvalid={event => { const advanced = event.currentTarget.closest('details'); if (advanced) advanced.open = true }} required spellCheck={false} /></label>
+      <div className="desk-field group-field"><span>Group <small>Tabs of a group sit together</small></span><GroupPicker value={group} groups={groupNames(state.sessions)} onChange={setGroup} /></div>
+      {modelAgents.includes(agent) && <ModelPicker key={agent} agent={agent} value={models[agent] || ''} choose={model => setModels(current => ({ ...current, [agent]: model }))} />}
+      {effortAgents.includes(agent) && <label className="desk-field">Reasoning effort <small>Default for new chats</small><select value={effort} onChange={event => setEffort(event.target.value as Effort)}>{efforts.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
+      {agent === 'claude2' && <p className="desk-muted">Отдельный профиль Claude. При первом запуске войдите во второй аккаунт.</p>}
+      {agent === 'antigravity' && <p className="desk-muted">Sign in to Google in the terminal, then use /model to choose an available model. Access and usage limits come from your Google account or API billing.</p>}
+      {agent !== 'shell' && <details className="desk-details"><summary>Resume an existing CLI conversation</summary><p>For a conversation started outside Mr. Свин, copy its ID from your CLI's session details or resume picker. Chats created here return automatically.</p><label className="desk-field">Native session ID<input value={resumeId} onChange={event => setResumeId(event.target.value)} placeholder="Optional session ID" /></label></details>}
+    </details>
     {error && <p className="desk-error-inline" role="alert">{error}</p>}
     <button className="desk-primary" disabled={busy || !state.connected}>{busy ? 'Opening…' : 'Open chat'}<Icon name="arrow" size={16} /></button>
   </form></div>
@@ -111,6 +125,57 @@ function History({ close, choose }: { close: () => void; choose: (id: string) =>
   </section>
 }
 
+const focusChatInput = (id: string) => requestAnimationFrame(() => window.dispatchEvent(new CustomEvent('mrmak-focus-chat', { detail: { id } })))
+
+
+function ChatPane({ session, focused, split, focus, closeSplit, splitRight, canSplit, fontSize, changeFont, groups, closeChat, openOptions }: {
+  session: ChatSession; focused: boolean; split: boolean; focus: () => void; closeSplit: () => void; splitRight: () => void; canSplit: boolean
+  fontSize: number; changeFont: (delta: number) => void; groups: string[]; closeChat: (id: string) => void; openOptions: () => void
+}) {
+  const state = useDesktop()
+  const panel = useRef<HTMLElement>(null)
+  const [menu, setMenu] = useState(false), [renaming, setRenaming] = useState(false), [title, setTitle] = useState('')
+  const [attachmentNotice, setAttachmentNotice] = useState({ id: '', text: '' })
+  const attachmentStatus = useCallback((id: string, text: string) => setAttachmentNotice(current => text || current.id === id ? { id, text } : current), [])
+  const agent = state.agents.find(item => item.id === session.agent)
+  const { model, modelName, effort: usedEffort } = useChatStats(session)
+  const effort = usedEffort || session.effort || null
+  const running = session.status === 'running' || session.status === 'starting'
+  const [, setViewVersion] = useState(0)
+  const view = chatView(session)
+  const showView = (value: ChatView, preferred = true) => { saveChatView(session.id, value, preferred); setViewVersion(version => version + 1) }
+  async function rename(event: React.FormEvent) { event.preventDefault(); try { await api(`/sessions/${session.id}`, { name: title }, 'PATCH'); setRenaming(false) } catch (error) { reportError(error) } }
+  useEffect(() => {
+    const subscribe = () => sendEvent({ type: 'subscribe', id: session.id, additive: true })
+    const off = onServiceEvent(event => { if (event.type === 'connected') subscribe() })
+    const focusInput = (event: Event) => {
+      if ((event as CustomEvent<{ id: string }>).detail.id !== session.id) return
+      // A delayed tab focus must not take over a rename, picker or dialog.
+      const editor = document.activeElement as HTMLElement | null
+      if (editor && !panel.current?.contains(editor) && !editor.closest('.chat-pane') && (editor.matches('input, textarea, select') || editor.isContentEditable)) return
+      setMenu(false); setRenaming(false)
+      panel.current?.querySelector<HTMLTextAreaElement>('.xterm-helper-textarea, .conversation-composer textarea')?.focus()
+    }
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { setMenu(false); setRenaming(false) } }
+    subscribe()
+    window.addEventListener('mrmak-focus-chat', focusInput)
+    window.addEventListener('keydown', escape)
+    return () => { off(); sendEvent({ type: 'unsubscribe', id: session.id }); window.removeEventListener('mrmak-focus-chat', focusInput); window.removeEventListener('keydown', escape) }
+  }, [session.id])
+  return <section ref={panel} data-chat-pane={session.id} className={`chat-pane ${focused ? 'focused' : ''}`} aria-label={split ? `Чат: ${session.name}` : undefined} onPointerDownCapture={() => { if (!focused) focus() }} onFocusCapture={() => { if (!focused) focus() }}>
+    {split && <header className="chat-pane-heading"><SessionLogo session={session} size={16} /><strong>{session.name}</strong><span>{focused ? 'Активная панель' : 'Нажмите для ввода'}</span><button className="desk-icon" onClick={closeSplit} title="Оставить этот чат на весь экран" aria-label="Закрыть разделение"><Icon name="close" size={14} /></button></header>}
+
+      <div className="chat-context"><span className="agent-label" style={{ color: agent?.color }}>{agent?.label}</span><span className="chat-folder" title={session.cwd}>{session.cwd.split(/[\\/]/).filter(Boolean).slice(-1)[0]}</span><ContextMeter key={`context-${session.id}`} session={session} />{hasConversationView(session) && <div className="chat-view-toggle" role="group" aria-label="Chat view">{([['conversation', 'chats', 'Conversation'], ['terminal', 'terminal', 'Terminal']] as const).map(([value, icon, label]) => <button key={value} aria-pressed={view === value} onClick={() => showView(value)}><Icon name={icon} size={12} />{label}</button>)}</div>}{view === 'terminal' && <><button className="desk-icon" title={`Attach file paths · drop files or folders · ${modLabel}V for screenshots`} aria-label="Attach files" onClick={() => window.dispatchEvent(new CustomEvent('mrmak-attach-file', { detail: { id: session.id } }))}><Icon name="attach" size={16} /></button><DictationComposer hotkey={focused} key={`dictation-${session.id}`} id={session.id} connected={state.connected} running={session.status === 'running'} /></>}<button className="desk-icon" title="Chat options" onClick={() => { setMenu(!menu); openOptions() }}><Icon name="more" size={18} /></button></div>
+      {menu && focused && <div className="chat-options">{renaming ? <form className="inline-rename" onSubmit={rename}><input autoFocus value={title} onChange={event => setTitle(event.target.value)} aria-label="English chat name" /><button type="submit">Save</button></form> : <button onClick={() => { setTitle(session.name); setRenaming(true) }}>Rename chat</button>}<button onClick={splitRight} disabled={!canSplit}><Icon name="split" size={14} /> Split right</button><button onClick={() => api(`/sessions/${session.id}`, { pinned: !session.pinned }, 'PATCH').catch(reportError)}>{session.pinned ? 'Unpin from History' : 'Pin in History'}</button><button onClick={() => api('/reveal', { path: session.cwd }).catch(reportError)}>Show working folder</button><button onClick={() => api(`/sessions/${session.id}/clear`, {}).then(() => setMenu(false)).catch(reportError)} title="Clear visible scrollback; keep the agent conversation">Clear terminal scrollback</button><div className="group-setting"><span>Group</span><GroupPicker value={session.group} groups={groups} onChange={value => api(`/sessions/${session.id}`, { group: value }, 'PATCH').catch(reportError)} /></div><div className="chat-color-setting"><span>Tab color</span><div role="group" aria-label="Tab color"><button className={`tab-color-swatch no-color ${!session.tabColor ? 'selected' : ''}`} aria-label="No tab color" aria-pressed={!session.tabColor} onClick={() => api(`/sessions/${session.id}`, { tabColor: null }, 'PATCH').catch(reportError)} title="No color" />{tabColors.map(color => <button key={color.value} className={`tab-color-swatch ${session.tabColor === color.value ? 'selected' : ''}`} style={{ '--swatch': color.value } as React.CSSProperties} aria-label={`${color.name} tab color`} aria-pressed={session.tabColor === color.value} title={color.name} onClick={() => api(`/sessions/${session.id}`, { tabColor: color.value }, 'PATCH').catch(reportError)} />)}</div></div><div className="terminal-appearance-setting"><span>Terminal appearance <small>All chats</small></span><div role="group" aria-label="Terminal appearance">{[['original', 'Original CLI colors'], ['focus', 'Mr. Свин Focus']].map(([value, label]) => <button key={value} aria-pressed={(state.settings.terminalAppearance || 'original') === value} onClick={() => api('/settings', { terminalAppearance: value }).catch(reportError)}>{label}</button>)}</div><p><i className="legend-user" />You <i className="legend-agent" />Agent <i className="legend-detail" />Details</p></div><div className="option-select-setting"><span>Suggest a fresh chat <small>Claude Code and Codex · saves tokens</small></span><select aria-label="Suggest a fresh chat when context is" value={state.settings.handoffAt ?? 70} onChange={event => api('/settings', { handoffAt: Number(event.target.value) }).catch(reportError)}>{[[0, 'Off'], [50, 'When context is 50% full'], [70, 'When context is 70% full'], [85, 'When context is 85% full']].map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div><div className="option-select-setting"><span>CLI events in Conversation <small>Agents, commands, notices</small></span><select aria-label="CLI events in Conversation" value={state.settings.systemEvents || 'compact'} onChange={event => api('/settings', { systemEvents: event.target.value }).catch(reportError)}>{[['compact', 'Compact · open on click'], ['full', 'Expanded'], ['hidden', 'Hidden']].map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div><div className="font-control"><span>Terminal text</span><button onClick={() => changeFont(-1)}>−</button><span>{fontSize}</span><button onClick={() => changeFont(1)}>+</button></div><button onClick={() => { closeChat(session.id); setMenu(false) }}>Close tab · keep in History</button></div>}
+      <ContextUsage session={session} connected={state.connected} />
+      {(session.agent === 'codex' || isClaude(session.agent)) && <HandoffOffer key={`handoff-${session.id}`} session={session} threshold={state.settings.handoffAt ?? 70} agentLabel={agent?.label || session.agent} />}
+      {view === 'conversation' ? <Conversation key={session.id} session={session} connected={state.connected} agentLabel={agent?.label || session.agent} openTerminal={() => showView('terminal', false)} systemEvents={state.settings.systemEvents} focused={focused} /> : <TerminalPane key={session.id} id={session.id} agent={session.agent} fontSize={fontSize} appearance={state.settings.terminalAppearance || 'original'} optionMeta={!!state.settings.terminalOptionMeta} onAttachmentStatus={attachmentStatus} focused={focused} />}
+      {!running && <div className="terminal-reconnect"><span>{session.restoreError || 'Reconnecting to your conversation…'}</span><button onClick={() => api(`/sessions/${session.id}/resume`, {}).catch(reportError)}>Reconnect</button></div>}
+      <footer className="chat-status">{attachmentNotice.id === session.id && attachmentNotice.text ? <span className="attachment-status" role="status"><Icon name="attach" size={12} /><span>{attachmentNotice.text}</span></span> : <><span><i className={state.connected ? 'connected-dot' : 'disconnected-dot'} />{state.connected ? running ? 'Connected · autosaved' : 'Reconnecting…' : 'Reconnecting…'}</span><span>{hasConversationView(session) && <><ModelMenu key={session.id} session={session} model={model} modelName={modelName} effort={effort} running={running} onOpenTerminal={() => showView('terminal', false)} /> · </>}{!hasConversationView(session) && session.effort && `${session.effort} · `}<span title="Terminal permissions">{session.agent === 'shell' ? (isMac ? 'macOS' : isWindows ? 'Windows' : 'Local') : session.bypass ? 'Bypass' : 'CLI permissions'}</span></span><span className="status-shortcut">{modLabel}V · image</span></>}</footer>
+
+  </section>
+}
+
 export default function Chats() {
   const state = useDesktop()
   const [newChat, setNewChat] = useState(false)
@@ -118,27 +183,43 @@ export default function Chats() {
   const [history, setHistory] = useState(false)
   const [usage, setUsage] = useState(false)
   const [query, setQuery] = useState('')
-  const [menu, setMenu] = useState(false)
-  const [renaming, setRenaming] = useState(false)
-  const [title, setTitle] = useState('')
   const [pinned, setPinned] = useState(false)
   const [fontSize, setFontSize] = useState(() => state.settings.terminalFontSize || 13)
-  const [attachmentNotice, setAttachmentNotice] = useState({ id: '', text: '' })
-  const attachmentStatus = useCallback((id: string, text: string) => setAttachmentNotice(current => text || current.id === id ? { id, text } : current), [])
   const active = orderedChats(state.sessions)
   const session = active.find(item => item.id === state.selectedId) || active[0]
-  const model = useChatModel(session)
+  const splitKey = `mrmak.chatSplit.${state.repo}`
+  const [split, setSplit] = useState<ChatSplit | null>(() => readSplit(splitKey))
+  const [ratio, setRatio] = useState(() => readSplitRatio(splitKey + '.ratio'))
+  const layout = resolveSplit(split, session?.id, active.map(item => item.id))
+  // Adjust the layout when an external selection changes or a pane's chat closes.
+  if (split !== layout) setSplit(layout)
+  useEffect(() => { try { localStorage.setItem(splitKey, JSON.stringify(split)) } catch { /* This window retains the layout. */ } }, [splitKey, split])
+  useEffect(() => { try { localStorage.setItem(splitKey + '.ratio', String(ratio)) } catch { /* This window retains the width. */ } }, [splitKey, ratio])
+  const panes = layout ? [active.find(item => item.id === layout.left)!, active.find(item => item.id === layout.right)!] : session ? [session] : []
+  const splitRight = (id?: string) => {
+    // The command's target always goes right, including the current/left chat.
+    const right = id || session?.id
+    if (!right || !active.some(item => item.id === right)) return
+    const left = layout ? [layout.left, layout.right].find(candidate => candidate !== right)
+      : session?.id !== right ? session?.id : active.find(item => item.id !== right)?.id
+    if (!left) return
+    setSplit({ left, right, focused: 'right' }); selectChat(right); focusChatInput(right)
+    setSwitcher(false); setHistory(false); setUsage(false)
+  }
   useChatSounds(state.sessions, state.settings)
-  const agent = state.agents.find(item => item.id === session?.agent)
-  const usageAvailable = state.agents.some(item => ['claude', 'claude2', 'codex'].includes(item.id) && item.available)
-  const running = session?.status === 'running' || session?.status === 'starting'
-  const [, setViewVersion] = useState(0)
-  const view: ChatView = session ? chatView(session) : 'terminal'
-  const showView = (value: ChatView, preferred = true) => { if (!session) return; saveChatView(session.id, value, preferred); setViewVersion(version => version + 1) }
+  const usageAvailable = state.agents.some(item => supportsUsage(item.id) && item.available)
   const filtered = active.filter(item => `${item.name} ${item.agent} ${item.cwd} ${item.group || ''}`.normalize('NFC').toLowerCase().includes(query.normalize('NFC').toLowerCase()))
-  const choose = (id: string) => { selectChat(id); setSwitcher(false); setMenu(false); setHistory(false); setRenaming(false) }
-  const closeChat = (id: string) => api(`/sessions/${id}`, {}, 'DELETE').catch(reportError)
+  const choose = (id: string, input = true) => { selectChat(id); setSwitcher(false); setHistory(false); if (input) focusChatInput(id) }
+  const closeChat = (id: string) => { if (layout && (layout.left === id || layout.right === id)) { selectChat(layout.left === id ? layout.right : layout.left); setSplit(null) }; api(`/sessions/${id}`, {}, 'DELETE').catch(reportError) }
+  // Marked unread while it is open, a chat keeps the mark until it is opened again.
+  const [held, setHeld] = useState<string | null>(null)
+  if (held && held !== session?.id) setHeld(null)
+  const markChat = (item: ChatSession) => {
+    if (item.id === session?.id) setHeld(item.unread ? null : item.id)
+    api(`/sessions/${item.id}`, { unread: !item.unread }, 'PATCH').catch(reportError)
+  }
   const groups = groupNames(state.sessions)
+  const byProject = projectGrouped(state.sessions)
   const historyCounts = Object.fromEntries(Object.entries(groupCounts(state.sessions)).map(([name, counts]) => [name, counts.history]))
   const collapsed = state.settings.collapsedGroups || []
   const setCollapsed = (names: string[]) => api('/settings', { collapsedGroups: names }).catch(reportError)
@@ -147,7 +228,7 @@ export default function Chats() {
   const groupColors = state.settings.groupColors || {}
   const setGroupColor = (name: string, value: string | null) => { const next = { ...groupColors }; if (value) next[name] = value; else delete next[name]; api('/settings', { groupColors: next }).catch(reportError) }
   useEffect(() => {
-    if (!state.connected || !session?.unread || history || switcher || newChat) return
+    if (!state.connected || !session?.unread || held === session.id || history || switcher || newChat) return
     let timer = 0
     const viewed = () => {
       clearTimeout(timer)
@@ -161,53 +242,50 @@ export default function Chats() {
     window.addEventListener('blur', viewed)
     document.addEventListener('visibilitychange', viewed)
     return () => { clearTimeout(timer); window.removeEventListener('focus', viewed); window.removeEventListener('blur', viewed); document.removeEventListener('visibilitychange', viewed) }
-  }, [state.connected, session?.id, session?.unread, session?.completionVersion, history, switcher, newChat])
+  }, [state.connected, session?.id, session?.unread, session?.completionVersion, held, history, switcher, newChat])
   useEffect(() => {
     document.title = 'Mr. Свин — Chats'
     const shortcut = (event: KeyboardEvent) => {
       if (modKey(event) && event.shiftKey && event.code === 'KeyT') { event.preventDefault(); setNewChat(true) }
       if (modKey(event) && event.shiftKey && event.code === 'KeyP') { event.preventDefault(); setSwitcher(value => !value) }
-      if (event.key === 'Escape') { setSwitcher(false); setMenu(false); setNewChat(false); setHistory(false); setUsage(false) }
+      if (event.key === 'Escape') { setSwitcher(false); setNewChat(false); setHistory(false); setUsage(false) }
       if (modKey(event) && event.shiftKey && event.code === 'KeyH') { event.preventDefault(); setHistory(value => !value) }
-      if (modKey(event) && event.shiftKey && event.code === 'KeyW' && session?.id) { event.preventDefault(); api(`/sessions/${session.id}`, {}, 'DELETE').catch(reportError) }
+      if (modKey(event) && event.shiftKey && event.code === 'KeyW' && session?.id) { event.preventDefault(); closeChat(session.id) }
       const openChats = orderedChats(state.sessions)
       if (event.ctrlKey && event.code === 'Tab' && openChats.length) {
         event.preventDefault()
         const index = openChats.findIndex(item => item.id === session?.id)
-        selectChat(openChats[(index + (event.shiftKey ? -1 : 1) + openChats.length) % openChats.length].id)
+        choose(openChats[(index + (event.shiftKey ? -1 : 1) + openChats.length) % openChats.length].id)
       }
       if ((isMac ? event.metaKey : event.altKey) && /^Digit[1-9]$/.test(event.code)) {
         const target = openChats[Number(event.code.slice(5)) - 1]
-        if (target) { event.preventDefault(); selectChat(target.id) }
+        if (target) { event.preventDefault(); choose(target.id) }
       }
     }
     // macOS: Cmd+1…9 arrive from the native Chats menu (the web view never sees them).
     const menuSelect = (event: Event) => {
       const target = orderedChats(state.sessions)[((event as CustomEvent<{ index: number }>).detail?.index || 0) - 1]
-      if (target) selectChat(target.id)
+      if (target) choose(target.id)
     }
     window.addEventListener('keydown', shortcut)
     window.addEventListener('mrmak-select-chat', menuSelect)
     return () => { window.removeEventListener('keydown', shortcut); window.removeEventListener('mrmak-select-chat', menuSelect) }
-  }, [state.sessions, session?.id])
+  })
   const changeFont = (delta: number) => { const value = Math.max(10, Math.min(24, fontSize + delta)); setFontSize(value); api('/settings', { terminalFontSize: value }).catch(reportError) }
-  async function rename(event: React.FormEvent) { event.preventDefault(); if (!session) return; try { await api(`/sessions/${session.id}`, { name: title }, 'PATCH'); setRenaming(false) } catch (error) { reportError(error) } }
 
   return <div className="chats-surface">
-    <header className="chats-header"><div className="chats-brand"><Nose size={25} tone="black" /><span>Mr. Свин <b>Chats</b></span></div><div className="chats-header-actions"><MobileAccess /><button className={`desk-icon ${pinned ? 'active' : ''}`} title="Keep Chats above other windows" onClick={() => { setPinned(!pinned); windowAction('chats', 'pin', !pinned) }}><Icon name="pin" size={16} /></button><button className="desk-icon" title="Show Workspace" onClick={() => windowAction('workspace')}><Icon name="workspace" size={18} /></button><AppMenu chats={active} /></div></header>
-    <div className="chat-tabs-row"><ChatTabs items={active} selectedId={session?.id} agents={state.agents} groups={groups} collapsed={collapsed} groupColors={groupColors} historyCounts={historyCounts} choose={choose} close={closeChat} toggleGroup={toggleGroup} collapseOthers={collapseOthers} setGroupColor={setGroupColor} /><div className="chat-tab-actions"><button className="desk-icon new-chat-button" onClick={() => setNewChat(true)} title={`New chat · ${shortcutLabel('Shift+T')}`} aria-label="New chat"><Icon name="plus" /></button>{usageAvailable && <button className={`desk-icon ${usage ? 'active' : ''}`} onClick={() => { setUsage(value => !value); setSwitcher(false); setHistory(false); setMenu(false) }} title="Usage" aria-label="Usage"><Icon name="gauge" size={17} /></button>}<button className={`desk-icon ${switcher ? 'active' : ''}`} onClick={() => { setSwitcher(value => !value); setHistory(false); setUsage(false) }} title={`Find a chat · ${shortcutLabel('Shift+P')}`} aria-label="Find a chat"><Icon name="search" size={16} /></button><button className={`history-button ${history ? 'active' : ''}`} onClick={() => { setHistory(value => !value); setSwitcher(false); setMenu(false); setUsage(false) }} title={`History · ${shortcutLabel('Shift+H')}`}><Icon name="history" size={15} /><span>History</span></button></div></div>
+    <header className="chats-header"><div className="chats-brand"><Nose size={25} tone="black" /><span>Mr. Свин <b>Chats</b></span></div><div className="chats-header-actions"><BrowserSettings target="chat" /><MobileAccess /><button className={`desk-icon ${pinned ? 'active' : ''}`} title="Keep Chats above other windows" onClick={() => { setPinned(!pinned); windowAction('chats', 'pin', !pinned) }}><Icon name="pin" size={16} /></button><button className="desk-icon" title="Show Workspace" onClick={() => windowAction('workspace')}><Icon name="workspace" size={18} /></button><AppMenu chats={active} /></div></header>
+    <div className="chat-tabs-row"><ChatTabs items={active} selectedId={session?.id} agents={state.agents} groups={groups} collapsed={collapsed} groupColors={groupColors} historyCounts={historyCounts} choose={choose} close={closeChat} mark={markChat} splitRight={active.length > 1 ? splitRight : undefined} visibleIds={layout ? [layout.left, layout.right] : []} toggleGroup={toggleGroup} collapseOthers={collapseOthers} setGroupColor={setGroupColor} /><div className="chat-tab-actions"><button className={`desk-icon ${byProject ? 'active' : ''}`} onClick={() => api('/groups/by-project', {}).catch(reportError)} title={byProject ? 'Ungroup tabs' : 'Group tabs by project'} aria-label="Group tabs by project" aria-pressed={byProject}><Icon name="folder" size={16} /></button>{!layout && active.length > 1 && <button className="desk-icon" title="Split right · два чата рядом" aria-label="Split right" onClick={() => splitRight()}><Icon name="split" size={17} /></button>}<button className="desk-icon new-chat-button" onClick={() => setNewChat(true)} title={`New chat · ${shortcutLabel('Shift+T')}`} aria-label="New chat"><Icon name="plus" /></button>{usageAvailable && <button className={`desk-icon ${usage ? 'active' : ''}`} onClick={() => { setUsage(value => !value); setSwitcher(false); setHistory(false) }} title="Usage" aria-label="Usage"><Icon name="gauge" size={17} /></button>}<button className={`desk-icon ${switcher ? 'active' : ''}`} onClick={() => { setSwitcher(value => !value); setHistory(false); setUsage(false) }} title={`Find a chat · ${shortcutLabel('Shift+P')}`} aria-label="Find a chat"><Icon name="search" size={16} /></button><button className={`history-button ${history ? 'active' : ''}`} onClick={() => { setHistory(value => !value); setSwitcher(false); setUsage(false) }} title={`History · ${shortcutLabel('Shift+H')}`}><Icon name="history" size={15} /><span>History</span></button></div></div>
     <div className="chat-body">
     {history && <History close={() => setHistory(false)} choose={choose} />}
-    {usage && <UsagePanel agents={state.agents} onClose={() => setUsage(false)} />}
+    {usage && <UsagePanel agents={state.agents} visibility={state.settings.usageVisibility} onClose={() => setUsage(false)} />}
     {switcher && <div className="chat-switcher"><div className="switcher-search"><Icon name="search" size={16} /><input autoFocus placeholder="Find any chat…" value={query} onChange={event => setQuery(event.target.value)} /></div><div className="switcher-list">{filtered.map(item => <button key={item.id} onClick={() => choose(item.id)} className={session?.id === item.id ? 'selected' : ''}><span className="agent-letter" style={{ color: state.agents.find(a => a.id === item.agent)?.color }}><SessionLogo session={item} size={19} /></span><span><strong>{item.name}</strong><small>{item.group ? `${item.group} · ` : ''}{item.cwd}</small></span><span className="switcher-state">{chatActivityLabel(item)}</span></button>)}{!filtered.length && <p className="desk-muted">No matching chats.</p>}</div></div>}
-    {session ? <>
-      <div className="chat-context"><span className="agent-label" style={{ color: agent?.color }}>{agent?.label}</span><span className="chat-folder" title={session.cwd}>{session.cwd.split(/[\\/]/).filter(Boolean).slice(-1)[0]}</span><ContextMeter key={`context-${session.id}`} session={session} />{hasConversationView(session) && <div className="chat-view-toggle" role="group" aria-label="Chat view">{([['conversation', 'chats', 'Conversation'], ['terminal', 'terminal', 'Terminal']] as const).map(([value, icon, label]) => <button key={value} aria-pressed={view === value} onClick={() => showView(value)}><Icon name={icon} size={12} />{label}</button>)}</div>}{view === 'terminal' && <><button className="desk-icon" title={`Attach file paths · drop files or folders · ${modLabel}V for screenshots`} aria-label="Attach files" onClick={() => window.dispatchEvent(new Event('mrmak-attach-file'))}><Icon name="attach" size={16} /></button><DictationComposer key={`dictation-${session.id}`} id={session.id} connected={state.connected} running={session.status === 'running'} /></>}<button className="desk-icon" title="Chat options" onClick={() => { setMenu(!menu); setUsage(false) }}><Icon name="more" size={18} /></button></div>
-      {menu && <div className="chat-options">{renaming ? <form className="inline-rename" onSubmit={rename}><input autoFocus value={title} onChange={event => setTitle(event.target.value)} aria-label="English chat name" /><button type="submit">Save</button></form> : <button onClick={() => { setTitle(session.name); setRenaming(true) }}>Rename chat</button>}<button onClick={() => api(`/sessions/${session.id}`, { pinned: !session.pinned }, 'PATCH').catch(reportError)}>{session.pinned ? 'Unpin from History' : 'Pin in History'}</button><button onClick={() => api('/reveal', { path: session.cwd }).catch(reportError)}>Show working folder</button><button onClick={() => api(`/sessions/${session.id}/clear`, {}).then(() => setMenu(false)).catch(reportError)} title="Clear visible scrollback; keep the agent conversation">Clear terminal scrollback</button><div className="group-setting"><span>Group</span><GroupPicker value={session.group} groups={groups} onChange={value => api(`/sessions/${session.id}`, { group: value }, 'PATCH').catch(reportError)} /></div><div className="chat-color-setting"><span>Tab color</span><div role="group" aria-label="Tab color"><button className={`tab-color-swatch no-color ${!session.tabColor ? 'selected' : ''}`} aria-label="No tab color" aria-pressed={!session.tabColor} onClick={() => api(`/sessions/${session.id}`, { tabColor: null }, 'PATCH').catch(reportError)} title="No color" />{tabColors.map(color => <button key={color.value} className={`tab-color-swatch ${session.tabColor === color.value ? 'selected' : ''}`} style={{ '--swatch': color.value } as React.CSSProperties} aria-label={`${color.name} tab color`} aria-pressed={session.tabColor === color.value} title={color.name} onClick={() => api(`/sessions/${session.id}`, { tabColor: color.value }, 'PATCH').catch(reportError)} />)}</div></div><div className="terminal-appearance-setting"><span>Terminal appearance <small>All chats</small></span><div role="group" aria-label="Terminal appearance">{[['original', 'Original CLI colors'], ['focus', 'Mr. Свин Focus']].map(([value, label]) => <button key={value} aria-pressed={(state.settings.terminalAppearance || 'original') === value} onClick={() => api('/settings', { terminalAppearance: value }).catch(reportError)}>{label}</button>)}</div><p><i className="legend-user" />You <i className="legend-agent" />Agent <i className="legend-detail" />Details</p></div><div className="option-select-setting"><span>Suggest a fresh chat <small>All chats · saves tokens</small></span><select aria-label="Suggest a fresh chat after" value={state.settings.handoffAfter ?? 40} onChange={event => api('/settings', { handoffAfter: Number(event.target.value) }).catch(reportError)}>{[[0, 'Off'], [20, 'After 20 messages'], [40, 'After 40 messages'], [60, 'After 60 messages'], [100, 'After 100 messages']].map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div><div className="option-select-setting"><span>CLI events in Conversation <small>Agents, commands, notices</small></span><select aria-label="CLI events in Conversation" value={state.settings.systemEvents || 'compact'} onChange={event => api('/settings', { systemEvents: event.target.value }).catch(reportError)}>{[['compact', 'Compact · open on click'], ['full', 'Expanded'], ['hidden', 'Hidden']].map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div><div className="font-control"><span>Terminal text</span><button onClick={() => changeFont(-1)}>−</button><span>{fontSize}</span><button onClick={() => changeFont(1)}>+</button></div><button onClick={() => { closeChat(session.id); setMenu(false) }}>Close tab · keep in History</button></div>}
-      {hasConversationView(session) && <HandoffOffer key={`handoff-${session.id}`} session={session} threshold={state.settings.handoffAfter ?? 40} agentLabel={agent?.label || session.agent} />}
-      {view === 'conversation' ? <Conversation key={session.id} session={session} connected={state.connected} agentLabel={agent?.label || session.agent} openTerminal={() => showView('terminal', false)} systemEvents={state.settings.systemEvents} /> : <TerminalPane key={session.id} id={session.id} agent={session.agent} fontSize={fontSize} appearance={state.settings.terminalAppearance || 'original'} optionMeta={!!state.settings.terminalOptionMeta} onAttachmentStatus={attachmentStatus} />}
-      {!running && <div className="terminal-reconnect"><span>{session.restoreError || 'Reconnecting to your conversation…'}</span><button onClick={() => api(`/sessions/${session.id}/resume`, {}).catch(reportError)}>Reconnect</button></div>}
-      <footer className="chat-status">{attachmentNotice.id === session.id && attachmentNotice.text ? <span className="attachment-status" role="status"><Icon name="attach" size={12} /><span>{attachmentNotice.text}</span></span> : <><span><i className={state.connected ? 'connected-dot' : 'disconnected-dot'} />{state.connected ? running ? 'Connected · autosaved' : 'Reconnecting…' : 'Reconnecting…'}</span><span title={[model && `Model: ${model}`, session.effort && 'Reasoning effort', 'Terminal permissions'].filter(Boolean).join(' · ')}>{model && <span className="chat-status-model">{modelLabel(model)} · </span>}{session.effort && `${session.effort} · `}{session.agent === 'shell' ? (isMac ? 'macOS' : isWindows ? 'Windows' : 'Local') : session.bypass ? 'Bypass' : 'CLI permissions'}</span><span className="status-shortcut">{modLabel}V · image</span></>}</footer>
-    </> : <div className="chats-empty"><div className="empty-orbit"><Nose size={64} tone="black" /></div><span className="desk-eyebrow">ROOM TO THINK</span><h1>Your agents,<br />close at hand.</h1><p>A chat for each task.<br />Keep this window beside whatever<br />you are working on.</p><button className="desk-primary" onClick={() => setNewChat(true)}><Icon name="plus" size={17} />Open your first chat</button><div className="empty-agent-names"><span>Claude</span><span>Codex</span><span>OpenCode</span><span>Kimi</span></div><small>Your CLI accounts. Your local files.</small></div>}
+    {session ? <div className={`chat-panes ${layout ? 'split' : ''}`} style={layout ? { gridTemplateColumns: `minmax(0, ${ratio}fr) 7px minmax(0, ${1 - ratio}fr)` } : undefined}>
+      {panes.map((item, index) => <ReactFragment key={item.id}>
+        {index === 1 && <ChatDivider ratio={ratio} change={setRatio} />}
+        <ChatPane session={item} focused={item.id === session.id} split={!!layout} focus={() => choose(item.id, false)} closeSplit={() => { selectChat(item.id); setSplit(null); focusChatInput(item.id) }} splitRight={() => splitRight(item.id)} canSplit={active.length > 1} fontSize={fontSize} changeFont={changeFont} groups={groups} closeChat={closeChat} openOptions={() => setUsage(false)} />
+      </ReactFragment>)}
+    </div> : <div className="chats-empty"><div className="empty-orbit"><Nose size={64} tone="black" /></div><span className="desk-eyebrow">ROOM TO THINK</span><h1>Your agents,<br />close at hand.</h1><p>A chat for each task.<br />Keep this window beside whatever<br />you are working on.</p><button className="desk-primary" onClick={() => setNewChat(true)}><Icon name="plus" size={17} />Open your first chat</button><div className="empty-agent-names"><span>Claude</span><span>Codex</span><span>OpenCode</span><span>Kimi</span></div><small>Your CLI accounts. Your local files.</small></div>}
     </div>
     {newChat && <NewChat close={() => setNewChat(false)} />}
   </div>

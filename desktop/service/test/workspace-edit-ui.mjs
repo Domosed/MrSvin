@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createService } from '../server.mjs';
 import { localDay } from '../workspace.mjs';
-import { launchBrowser } from './browser.mjs';
+import { launchBrowser, desktopAuth } from './browser.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 await mkdir(path.join(root, '.cache'), { recursive: true });
@@ -23,6 +23,7 @@ let browser;
 try {
   browser = await launchBrowser();
   const context = await browser.newContext({ viewport: { width: 1100, height: 820 } });
+  await desktopAuth(context, service.urls.workspace);
   const page = await context.newPage(), peer = await context.newPage();
   page.setDefaultTimeout(15000); peer.setDefaultTimeout(15000);
   const errors = []; page.on('pageerror', error => errors.push(error.message));
@@ -60,7 +61,8 @@ try {
   await expect(row.locator('a')).toHaveClass(/pinned/);
   await row.getByRole('button').click(); await menu.getByRole('button', { name: 'Unpin card', exact: true }).click();
   await expect(row.locator('a')).not.toHaveClass(/pinned/);
-  await row.getByRole('button').focus(); await page.keyboard.press('Enter'); await expect(menu).toBeVisible();
+  await expect(menu).toHaveCount(0);
+  await row.getByRole('button').press('Enter'); await expect(menu).toBeVisible();
   await page.keyboard.press('Escape'); await expect(menu).toHaveCount(0); await expect(row.getByRole('button')).toBeFocused();
   await row.getByRole('button').click(); await page.mouse.click(800, 15); await expect(menu).toHaveCount(0);
   // Failed writes stay visible and never pretend the status changed.

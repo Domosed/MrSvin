@@ -40,6 +40,7 @@ try {
   browser = await launchBrowser();
   const context = await browser.newContext({ viewport: { width: 900, height: 800 }, permissions: clipboardPermissions });
   const page = await context.newPage(); page.setDefaultTimeout(10000);
+  await page.route('**/api/usage/antigravity*', route => route.fulfill({ json: { groups: [], message: 'No quota in this fixture.' } }));
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   await page.goto(service.urls.workspace + '#/test/0');
   for (let index = 0; index < 12; index++) { await page.getByRole('tab').nth(index).click(); await page.frameLocator('iframe.report-frame').getByRole('heading', { name: `Document ${index + 1}`, exact: true }).waitFor(); }
@@ -50,7 +51,7 @@ try {
   try {
     await page.getByRole('status').filter({ hasText: 'Opening report' }).waitFor();
     assert.equal(await page.locator('iframe.report-frame').evaluate(element => getComputedStyle(element).visibility), 'hidden');
-    assert.equal(await page.locator('.report-document').evaluate(element => getComputedStyle(element).backgroundColor), 'rgb(16, 17, 21)');
+    assert.equal(await page.locator('.report-document').evaluate(element => getComputedStyle(element).backgroundColor), 'rgb(19, 19, 22)');
   } finally { releaseReport(); }
   await page.locator('.report-document[aria-busy=false]').waitFor();
   assert.equal(await page.frameLocator('iframe.report-frame').locator('body').evaluate(element => getComputedStyle(element).scrollbarColor), 'rgb(81, 76, 89) rgb(17, 18, 23)');

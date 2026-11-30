@@ -29,20 +29,28 @@ try {
   page.setDefaultTimeout(12000); page.on('pageerror', error => errors.push(error.message));
   await page.goto(service.urls.chats);
   const label = agent === 'codex' ? 'Codex' : 'Claude';
-  const open = async () => { await page.getByRole('button', { name: 'New chat', exact: true }).click(); await page.locator('.agent-choice').filter({ hasText: new RegExp(`^${label}`) }).first().click(); };
-  const effort = page.getByRole('group', { name: 'Reasoning effort' });
+  const chooseAgent = async name => {
+    await page.getByRole('button', { name: /^Agent:/ }).click();
+    await page.getByRole('listbox', { name: 'Agent', exact: true }).getByRole('option', { name }).first().click();
+  };
+  const open = async () => {
+    await page.getByRole('button', { name: 'New chat', exact: true }).click();
+    await chooseAgent(new RegExp(`^${label}`));
+    await page.getByText('More options', { exact: true }).click();
+  };
+  const effort = page.getByRole('combobox', { name: /Reasoning effort/ });
 
   await open();
-  await expect(effort.getByRole('button', { name: 'XHigh' })).toHaveAttribute('aria-pressed', 'true');
-  await effort.getByRole('button', { name: 'High', exact: true }).click();
+  await expect(effort).toHaveValue('xhigh');
+  await effort.selectOption('high');
   if (process.env.MRMAK_TEST_SHOT) await page.locator('.desk-dialog').screenshot({ path: process.env.MRMAK_TEST_SHOT });
   await page.getByRole('button', { name: /Open chat/ }).click();
   await expect.poll(() => launched.length).toBe(1);
   assert.deepEqual(launched[0], { agent, effort: 'high' });
   // The next New chat starts from the last choice; a shell has no effort.
   await open();
-  await expect(effort.getByRole('button', { name: 'High', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await page.locator('.agent-choice').filter({ hasText: /Local terminal/ }).click();
+  await expect(effort).toHaveValue('high');
+  await chooseAgent(/Local terminal/);
   await expect(effort).toHaveCount(0);
   assert.deepEqual(errors, []);
   console.log(`Effort UI passed: ${label} starts with the chosen effort, the choice is remembered, and a shell has none.`);

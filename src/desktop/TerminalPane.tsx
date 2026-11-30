@@ -6,13 +6,15 @@ import '@xterm/xterm/css/xterm.css'
 import { api, onServiceEvent, openWebLink, pickFiles, reportError, sendEvent, uploadImage } from './client'
 import { Icon } from './Icons'
 import type { AgentId } from './types'
-import { decorateTerminal, focusTheme, originalTheme, type TerminalAppearance } from './terminalAppearance'
+import { decorateTerminal, originalTheme, terminalTheme, terminalRoleColors, type TerminalAppearance } from './terminalAppearance'
+import { useWorkspaceTheme } from '../lib/workspace-theme'
 import { fileManager, isMac, isWindows, modKey, modLabel } from './platform'
 import { sideKeys, sideThreadKeys, type SideKey } from './terminalKeys'
 import { deferredClipboardWrite, terminalClipboardGate, terminalCopyWindow, type PendingCopy } from './terminalClipboard'
 import { fileUrlPath, pathChecker, terminalPathIcons, terminalPathLinks, type PathKinds } from './terminalPaths'
 
-export default function TerminalPane({ id, agent, fontSize, appearance, optionMeta, onAttachmentStatus }: { id: string; agent: AgentId; fontSize: number; appearance: TerminalAppearance; optionMeta: boolean; onAttachmentStatus: (id: string, text: string) => void }) {
+export default function TerminalPane({ id, agent, fontSize, appearance, optionMeta, onAttachmentStatus, focused = true }: { id: string; agent: AgentId; fontSize: number; appearance: TerminalAppearance; optionMeta: boolean; onAttachmentStatus: (id: string, text: string) => void; focused?: boolean }) {
+  const { resolved } = useWorkspaceTheme('chat')
   const host = useRef<HTMLDivElement>(null)
   const area = useRef<HTMLDivElement>(null)
   const terminalRef = useRef<Terminal | null>(null)
@@ -22,6 +24,8 @@ export default function TerminalPane({ id, agent, fontSize, appearance, optionMe
   const statusTimer = useRef(0)
   const uploading = useRef(false)
   const choosing = useRef(false)
+  const focusedRef = useRef(focused)
+  useEffect(() => { focusedRef.current = focused }, [focused])
   async function pasteImages(files: File[]) {
     if (!files.length || uploading.current) return
     clearTimeout(statusTimer.current)
@@ -32,7 +36,7 @@ export default function TerminalPane({ id, agent, fontSize, appearance, optionMe
       for (const file of files) paths.push((await uploadImage(file)).path)
       await api(`/sessions/${id}/attach`, { paths })
       onAttachmentStatus(id, `${paths.length === 1 ? 'Image' : `${paths.length} images`} saved in inbox · path inserted`)
-      terminalRef.current?.focus()
+      if (focusedRef.current) terminalRef.current?.focus()
     } catch (error) { onAttachmentStatus(id, 'Image was not attached'); reportError(error) }
     finally { uploading.current = false; clearTimeout(statusTimer.current); statusTimer.current = window.setTimeout(() => onAttachmentStatus(id, ''), 1600) }
   }
@@ -43,7 +47,7 @@ export default function TerminalPane({ id, agent, fontSize, appearance, optionMe
     try {
       await api(`/sessions/${id}/attach`, { paths })
       onAttachmentStatus(id, `${paths.length === 1 ? 'Path' : `${paths.length} paths`} inserted`)
-      terminalRef.current?.focus()
+      if (focusedRef.current) terminalRef.current?.focus()
     } catch (error) { onAttachmentStatus(id, 'Paths were not inserted'); reportError(error) }
     finally { uploading.current = false; clearTimeout(statusTimer.current); statusTimer.current = window.setTimeout(() => onAttachmentStatus(id, ''), 1600) }
   }
@@ -61,7 +65,9 @@ export default function TerminalPane({ id, agent, fontSize, appearance, optionMe
       setDragging(detail.phase !== 'drop' && inside)
       if (detail.phase === 'drop' && inside) void attachPathsRef.current(detail.paths || [])
     }
-    const pick = async () => {
+    const pick = async (event: Event) => {
+      const targetId = (event as CustomEvent<{ id?: string }>).detail?.id
+      if (targetId ? targetId !== id : !focusedRef.current) return
       if (choosing.current) return
       choosing.current = true
       // Keep the initiating chat, even if another tab is selected during the picker.
@@ -87,6 +93,7 @@ export default function TerminalPane({ id, agent, fontSize, appearance, optionMe
     }
     // Automatic focus leaves a text field the person is typing in elsewhere, such as a tab rename.
     const focusIdle = () => {
+      if (!focusedRef.current) return
       const active = document.activeElement as HTMLElement | null
       if (active && !host.current?.contains(active) && (active.matches('input, textarea, select') || active.isContentEditable)) return
       terminal.focus()
@@ -153,7 +160,7 @@ export default function TerminalPane({ id, agent, fontSize, appearance, optionMe
       fit.fit()
       sendEvent({ type: 'resize', id, cols: terminal.cols, rows: terminal.rows })
     }
-    const subscribe = () => { ready = false; queued = []; sendEvent({ type: 'subscribe', id }) }
+    const subscribe = () => { ready = false; queued = []; sendEvent({ type: 'subscribe', id, additive: true }) }
     const off = onServiceEvent(event => {
       if (event.type === 'connected') subscribe()
       if (event.type === 'disconnected') ready = false
@@ -197,12 +204,15 @@ export default function TerminalPane({ id, agent, fontSize, appearance, optionMe
       const deviceReply = /^\x1b\[[?>0-9;]*[RcnIO]$/.test(data) || /^\x1b\][\s\S]*(?:\x07|\x1b\\)$/.test(data)
       if (ready && !deviceReply) sendEvent({ type: 'input', id, data })
     })
+    // Dictation and automation tools can send a shortcut without a scan code. It then has no
+    // `code` and its `key` is the layout's letter, so the virtual key the browser acts on counts too.
+    const letter = (event: KeyboardEvent, name: string) => event.code === `Key${name}` || event.key.toUpperCase() === name || event.keyCode === name.charCodeAt(0)
     terminal.attachCustomKeyEventHandler(event => {
       // Windows/Linux: agent chats use Ctrl+C exclusively for copy. Even an empty
       // selection must not send ETX to the CLI or terminate its wrapper process.
       // macOS: Cmd+C copies and Ctrl+C reaches the CLI, as in Terminal.app.
       const copy = isMac ? event.metaKey : event.ctrlKey && (agent !== 'shell' || event.shiftKey)
-      if (copy && !event.altKey && (event.code === 'KeyC' || event.key.toLowerCase() === 'c')) {
+      if (copy && !event.altKey && letter(event, 'C')) {
         event.preventDefault(); event.stopPropagation()
         const selection = terminal.getSelection()
         if (event.type === 'keydown' && !event.repeat && selection) navigator.clipboard.writeText(selection).catch(reportError)
@@ -216,7 +226,7 @@ export default function TerminalPane({ id, agent, fontSize, appearance, optionMe
       }
       if (event.type !== 'keydown') return true
       // Leave paste to the DOM clipboard event; do not send Ctrl+V (Cmd+V on macOS) to the CLI.
-      if (modKey(event) && (event.code === 'KeyV' || event.key.toLowerCase() === 'v')) return false
+      if (modKey(event) && letter(event, 'V')) return false
       // App shortcuts belong to Chats, not the terminal.
       if ((event.ctrlKey && event.code === 'Tab') || (modKey(event) && event.shiftKey && ['KeyP', 'KeyT', 'KeyH', 'KeyW'].includes(event.code)) || ((isMac ? event.metaKey : event.altKey) && /^Digit[1-9]$/.test(event.code))) return false
       return true
@@ -258,9 +268,10 @@ export default function TerminalPane({ id, agent, fontSize, appearance, optionMe
   useEffect(() => {
     const terminal = terminalRef.current
     if (!terminal) return
-    terminal.options.theme = appearance === 'focus' ? focusTheme : originalTheme
-    if (appearance === 'focus') return decorateTerminal(terminal, agent)
-  }, [id, agent, appearance])
+    terminal.options.theme = terminalTheme(appearance, resolved)
+    terminal.options.minimumContrastRatio = 4.5
+    if (appearance === 'focus') return decorateTerminal(terminal, agent, terminalRoleColors(resolved))
+  }, [id, agent, appearance, resolved])
   useEffect(() => {
     if (terminalRef.current) terminalRef.current.options.macOptionIsMeta = optionMeta
   }, [id, agent, optionMeta])
@@ -268,7 +279,7 @@ export default function TerminalPane({ id, agent, fontSize, appearance, optionMe
     if (terminalRef.current) { terminalRef.current.options.fontSize = fontSize; fitRef.current?.fit(); sendEvent({ type: 'resize', id, cols: terminalRef.current.cols, rows: terminalRef.current.rows }) }
   }, [fontSize, id])
   useEffect(() => {
-    const focus = (event: Event) => { if ((event as CustomEvent<{ id: string }>).detail.id === id) terminalRef.current?.focus() }
+    const focus = (event: Event) => { if ((event as CustomEvent<{ id: string }>).detail.id === id && focusedRef.current) terminalRef.current?.focus() }
     window.addEventListener('mrmak-dictation-inserted', focus)
     return () => window.removeEventListener('mrmak-dictation-inserted', focus)
   }, [id])

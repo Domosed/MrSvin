@@ -1,4 +1,5 @@
 import http from 'node:http';
+import servicePackage from './package.json' with { type: 'json' };
 import path from 'node:path';
 import { readFile, stat, realpath } from 'node:fs/promises';
 import { watch } from 'node:fs';
@@ -13,7 +14,8 @@ import { inventory } from './agents.mjs';
 import { Attachments, attachmentText, MAX_IMAGE_BYTES } from './attachments.mjs';
 import { ContextLibrary } from './context.mjs';
 import { groupLabel, taskTitle } from './titles.mjs';
-import { taskEffort, workerEfforts } from './effort.mjs';
+import { defaultWorkerEffort, taskEffort, workerEfforts } from './effort.mjs';
+import { chatModel, modelAgents, modelOptions as launchModelOptions } from './models.mjs';
 import { Workspace, localDay, metadataPatch } from './workspace.mjs';
 import { CardDocuments } from './card-documents.mjs';
 import { QuickActions } from './quick-actions.mjs';
@@ -22,6 +24,7 @@ import { NativeSettings } from './native-settings.mjs';
 import { McpInventory } from './mcp.mjs';
 import { ClaudeUsage } from './claude-usage.mjs';
 import { CodexUsage } from './codex-usage.mjs';
+import { AntigravityUsage } from './antigravity-usage.mjs';
 import { UsageAlerts } from './usage.mjs';
 import { notificationCommand, processSpawnOptions } from './platform.mjs';
 import { openInAlternateBrowser } from './links.mjs';
@@ -35,10 +38,13 @@ import { ConversationTranscripts } from './mobile-transcript.mjs';
 import { ConversationMedia } from './conversation-media.mjs';
 import { projectKey, recentProjects } from './recent-projects.mjs';
 import { answerPrompt, readPrompt } from './terminal-prompt.mjs';
+import { FileInsights, folderMap } from './file-insights.mjs';
+import { applyChoice, liveStats, modelOptions, switchingModel } from './chat-models.mjs';
 import { rewindToMessage } from './message-edit.mjs';
 import { LocalReadAloud } from './local-read-aloud.mjs';
 import { Handoffs } from './handoff.mjs';
 import { chatCommands } from './chat-commands.mjs';
+import { isThemePreference } from './appearance.mjs';
 import { ContextUsage } from './context-usage.mjs';
 
 const listen = server => new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', () => resolve(`http://127.0.0.1:${server.address().port}`)); });
@@ -64,6 +70,7 @@ export async function createService({ repo, uiDir, stateDir, token = secret(), n
   const claudeUsage = new ClaudeUsage(repo, stateDir, claudeUsageOptions);
   const claude2Usage = new ClaudeUsage(repo, stateDir, { ...claudeUsageOptions, agent: 'claude2' });
   const codexUsage = new CodexUsage(codexHome);
+  const antigravityUsage = new AntigravityUsage();
   // A limit usually resets while the user is away from the app, so it is announced on the desktop.
   const alerts = new UsageAlerts(stateDir, { Claude: claudeUsage, 'Claude 2': claude2Usage, Codex: codexUsage }, (title, text) => {
     const command = notificationCommand(title, text);
@@ -74,12 +81,18 @@ export async function createService({ repo, uiDir, stateDir, token = secret(), n
   codexUsage.threads = () => [...sessions.items.values()].filter(item => item.agent === 'codex' && item.open && item.nativeId).map(item => item.nativeId);
   const transcripts = new ConversationTranscripts(stateDir);
   const contextUsage = new ContextUsage({ sessions, stateDir, folders: { claude: claudeUsage.contextDir, claude2: claude2Usage.contextDir } });
+  const fileInsights = new FileInsights();
   const conversationMedia = new ConversationMedia();
   const readAloud = mobileOptions?.readAloud || new LocalReadAloud(repo);
   const environment = parseEnv(await readFile(path.join(repo, '.env'), 'utf8').catch(() => ''));
   const settingsPath = path.join(stateDir, 'settings.json');
   const savedSettings = await readJson(settingsPath, null);
-  let settings = { defaultAgent: 'codex', defaultBypass: false, coordinatorModel: environment.MRMAK_COORDINATOR_MODEL?.trim() || null, terminalFontSize: 13, terminalAppearance: 'original', workspaceTheme: 'dark', coordinatorEffort: 'medium', voiceName: 'cedar', voiceStyle: defaultVoiceStyle, handoffAfter: 40, groupTabsByProject: false, systemEvents: 'compact', chatSound: true, chatSoundVolume: 30, ...savedSettings };
+  let settings = { defaultAgent: 'codex', defaultBypass: false, defaultEffort: defaultWorkerEffort, coordinatorModel: environment.MRMAK_COORDINATOR_MODEL?.trim() || null, terminalFontSize: 13, terminalAppearance: 'original', workspaceTheme: 'dark', coordinatorEffort: 'medium', voiceName: 'cedar', voiceStyle: defaultVoiceStyle, handoffAfter: 40, handoffAt: savedSettings?.handoffAfter === 0 ? 0 : 70, groupTabsByProject: false, projectOrder: [], systemEvents: 'compact', chatSound: true, chatSoundVolume: 30, ...savedSettings };
+  if (settings.groupTabsByProject === true) {
+    await sessions.groupByProject(settings.projectOrder);
+    settings.groupTabsByProject = false;
+    await saveJson(settingsPath, settings);
+  }
   if (await dictation.initializeProvider?.(settings, savedSettings !== null)) await saveJson(settingsPath, settings);
   dictation.providerChoice = () => settings.transcribeProvider || null;
   const chooseDictation = async provider => {
@@ -131,6 +144,11 @@ export async function createService({ repo, uiDir, stateDir, token = secret(), n
     context: () => ({ repo, localDate: localDay(), selectedId, workspaceRoute, chats: sessions.active(), recentNotices: notices.slice(-5), recentRequests: [...coordinator.operations.values(), ...quick.operations.values()].sort((a, b) => a.at.localeCompare(b.at)).slice(-6).map(({ text, result, status }) => ({ text, result, status })) }),
     execute: async (name, args, operationId, requestText) => {
       const latestRequest = requestText || coordinator.operations.get(operationId)?.text || '';
+      if (['reopen_chat', 'send_to_chat', 'attach_files'].includes(name)) {
+        const target = sessions.get(args.id);
+        if (target.agent === 'shell') throw new Error('Use the local shell directly. Mr. Mak can send tasks only to agent chats.');
+        if (target.bypass && settings.defaultBypass !== true) throw new Error('This chat uses bypass permissions. Send the task directly, or enable bypass yourself in Settings before using Mr. Mak to control it.');
+      }
       switch (name) {
         case 'list_chats': return sessions.active();
         case 'search_history': return history(args.query || '').slice(0, 70);
@@ -193,7 +211,7 @@ export async function createService({ repo, uiDir, stateDir, token = secret(), n
   sessions.on('service-error', error => broadcast('service-error', { error: publicError(error) }));
   sessions.on('output', output => {
     for (const ws of clients) {
-      if (ws.sessionId !== output.id) continue;
+      if (!ws.subscriptions.has(output.id)) continue;
       if (ws.bufferedAmount > 2 * 1024 * 1024) { ws.close(1013, 'Reconnect to restore the terminal screen'); continue; }
       send(ws, 'output', output);
     }
@@ -217,7 +235,7 @@ export async function createService({ repo, uiDir, stateDir, token = secret(), n
     try {
       const url = new URL(request.url, origin);
       if (request.headers.host !== new URL(origin).host) throw Object.assign(new Error('Unexpected host'), { status: 403 });
-      if (url.pathname === '/health') return json(response, 200, { service: 'mrmak', version: '0.6.0' });
+      if (url.pathname === '/health') return json(response, 200, { service: 'mrmak', version: servicePackage.version });
       // An <img> cannot send the bearer token. Its unguessable, short-lived grant
       // is issued only through an authorized messages request for this chat.
       const media = /^\/media\/([a-f0-9-]{36})\/([a-zA-Z0-9_-]{43})$/.exec(url.pathname);
@@ -255,6 +273,7 @@ export async function createService({ repo, uiDir, stateDir, token = secret(), n
           return json(response, 200, { repo, contentBase: `${files.origin}/view/${files.repoGrant}`, agents: inventory(), sessions: sessions.list(), settings, selectedId, notices, coordinator: coordinator.state, voice: { configured: !!(keys.OPENAI_API_KEY || keys.OPENAI_KEY || process.env.OPENAI_API_KEY), owner: voiceOwner }, voiceHistory, operations: [...coordinator.operations.values(), ...quick.operations.values()].sort((a, b) => a.at.localeCompare(b.at)).slice(-30) });
         }
         if (method === 'GET' && url.pathname === '/api/workspace') return json(response, 200, await registry());
+        if (method === 'GET' && url.pathname === '/api/models') return json(response, 200, { models: await launchModelOptions(url.searchParams.get('agent'), { codexHome }) });
         if (method === 'POST' && url.pathname === '/api/workspace/cards') return json(response, 201, await cards.create(data));
         const cardDocument = /^\/api\/workspace\/cards\/([^/]+)\/(\d+)$/.exec(url.pathname);
         if (cardDocument && method === 'GET') return json(response, 200, await cards.read(decodeURIComponent(cardDocument[1]), Number(cardDocument[2])));
@@ -278,6 +297,7 @@ export async function createService({ repo, uiDir, stateDir, token = secret(), n
         if (method === 'GET' && url.pathname === '/api/native/settings') return json(response, 200, nativeSettings.value);
         if (method === 'GET' && url.pathname === '/api/mcp') return json(response, 200, await mcp.list());
         if (method === 'GET' && url.pathname === '/api/usage') return json(response, 200, { claude: await claudeUsage.read(), claude2: await claude2Usage.read(), codex: await codexUsage.read() });
+        if (method === 'GET' && url.pathname === '/api/usage/antigravity') return json(response, 200, await antigravityUsage.read(url.searchParams.get('refresh') === '1'));
         if (method === 'POST' && url.pathname === '/api/mcp/check') return json(response, 200, await mcp.check(data.id));
         if (method === 'POST' && url.pathname === '/api/native/settings') return json(response, 200, await nativeSettings.set(data.winKey));
         if (method === 'GET' && url.pathname === '/api/recent-projects') return json(response, 200, await projectList());
@@ -322,30 +342,49 @@ export async function createService({ repo, uiDir, stateDir, token = secret(), n
           native({ type: 'recycle-file', path: file });
           return json(response, 200, { requested: true, path: file });
         }
+        // Read-only views for the Files tab: Git state, one file's diff, a folder's size map
+        // and what the chosen chat's agent read and wrote.
+        if (method === 'GET' && url.pathname === '/api/files/git') return json(response, 200, await fileInsights.status(url.searchParams.get('path') || repo));
+        if (method === 'GET' && url.pathname === '/api/files/diff') return json(response, 200, await fileInsights.diff(url.searchParams.get('path') || ''));
+        if (method === 'GET' && url.pathname === '/api/files/map') return json(response, 200, await folderMap(url.searchParams.get('path') || repo));
+        if (method === 'GET' && url.pathname === '/api/files/activity') { const id = url.searchParams.get('id'); const session = id && sessions.items.get(id); return json(response, 200, { id: session?.id || null, cwd: session?.cwd || null, files: session ? (await transcripts.read(session)).files || [] : [] }); }
         if (method === 'GET' && url.pathname === '/api/preview') return json(response, 200, await files.preview(url.searchParams.get('path') || ''));
         if (method === 'POST' && url.pathname === '/api/files/markdown') {
           const preview = await files.saveMarkdown(data); await integrations.publish('artifact', { kind: 'updated', path: preview.path, name: preview.name }); broadcast('workspace-changed', {});
           return json(response, 200, preview);
         }
         if (method === 'POST' && url.pathname === '/api/settings') {
+          const defaultModels = {};
+          if (data.defaultModels !== undefined) {
+            if (!data.defaultModels || typeof data.defaultModels !== 'object' || Array.isArray(data.defaultModels)) throw Object.assign(new Error('Choose a model for each agent.'), { status: 400 });
+            for (const agent of modelAgents) if (Object.hasOwn(data.defaultModels, agent)) defaultModels[agent] = chatModel(agent, data.defaultModels[agent]) || '';
+          }
           if (inventory().some(item => item.id === data.defaultAgent)) settings.defaultAgent = data.defaultAgent;
           if (typeof data.defaultBypass === 'boolean') settings.defaultBypass = data.defaultBypass;
+          for (const id of ['claude', 'claude2', 'codex', 'antigravity']) {
+            const visible = data.usageVisibility?.[id];
+            if (typeof visible === 'boolean') settings.usageVisibility = { ...settings.usageVisibility, [id]: visible };
+          }
           if (workerEfforts.includes(data.defaultEffort)) settings.defaultEffort = data.defaultEffort;
+          if (Object.keys(defaultModels).length) settings.defaultModels = { ...settings.defaultModels, ...defaultModels };
           if (Number.isInteger(data.terminalFontSize) && data.terminalFontSize >= 10 && data.terminalFontSize <= 24) settings.terminalFontSize = data.terminalFontSize;
           if (['focus', 'original'].includes(data.terminalAppearance)) settings.terminalAppearance = data.terminalAppearance;
           if (typeof data.terminalOptionMeta === 'boolean') settings.terminalOptionMeta = data.terminalOptionMeta;
           if (Number.isInteger(data.handoffAfter) && (data.handoffAfter === 0 || (data.handoffAfter >= 10 && data.handoffAfter <= 500))) settings.handoffAfter = data.handoffAfter;
+          if (Number.isInteger(data.handoffAt) && (data.handoffAt === 0 || (data.handoffAt >= 30 && data.handoffAt <= 95))) settings.handoffAt = data.handoffAt;
           if (['full', 'compact', 'hidden'].includes(data.systemEvents)) settings.systemEvents = data.systemEvents;
+          if (isThemePreference(data.workspaceTheme)) settings.workspaceTheme = data.workspaceTheme;
+          if (isThemePreference(data.chatTheme)) settings.chatTheme = data.chatTheme;
           if (typeof data.chatSound === 'boolean') settings.chatSound = data.chatSound;
           if (Number.isInteger(data.chatSoundVolume) && data.chatSoundVolume >= 1 && data.chatSoundVolume <= 100) settings.chatSoundVolume = data.chatSoundVolume;
-          if (['dark', 'light', 'system'].includes(data.workspaceTheme)) settings.workspaceTheme = data.workspaceTheme;
           if (['medium', 'high'].includes(data.coordinatorEffort)) settings.coordinatorEffort = data.coordinatorEffort;
           if (['cedar', 'marin'].includes(data.voiceName)) settings.voiceName = data.voiceName;
           if (data.groupColors && typeof data.groupColors === 'object' && !Array.isArray(data.groupColors)) settings.groupColors = Object.fromEntries(Object.entries(data.groupColors).filter(([name, value]) => name.length <= 60 && typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value)).slice(0, 200).map(([name, value]) => [name, value.toLowerCase()]));
           if (Array.isArray(data.collapsedGroups)) settings.collapsedGroups = [...new Set(data.collapsedGroups.filter(item => typeof item === 'string' && item.length <= 60))].slice(0, 200);
           await saveSettings(); broadcast('settings', { settings }); return json(response, 200, settings);
         }
-        if (method === 'POST' && url.pathname === '/api/sessions') { const session = await sessions.create({ ...data, bypass: data.bypass ?? settings.defaultBypass }); await integrations.publish('session', { event: 'started', session }); focus(session.id); return json(response, 201, session); }
+        if (method === 'POST' && url.pathname === '/api/sessions') { const session = await sessions.create({ ...data, bypass: data.bypass ?? settings.defaultBypass, effort: data.effort ?? settings.defaultEffort }); await integrations.publish('session', { event: 'started', session }); focus(session.id); return json(response, 201, session); }
+        if (method === 'POST' && url.pathname === '/api/groups/by-project') return json(response, 200, await sessions.toggleProjectGroups());
         if (method === 'POST' && url.pathname === '/api/groups/move') return json(response, 200, await sessions.moveGroup(data.group, data.pinned, data.targetId, data.position));
         if (method === 'POST' && url.pathname === '/api/groups/rename') {
           // A renamed group keeps its color and collapsed state; merging into an
@@ -379,13 +418,17 @@ export async function createService({ repo, uiDir, stateDir, token = secret(), n
           if (method === 'GET' && action === 'messages') {
             const session = sessions.get(id);
             const value = await conversationMedia.present(await transcripts.read(session), session, 'desktop', grant => `/media/${session.id}/${grant}`);
-            return json(response, 200, { ...value, prompt: session.process ? await readPrompt(sessions, id) : null });
+            // Mr. Mak answers Claude Code's cache warning itself while it applies a footer model change.
+            return json(response, 200, { ...value, prompt: session.process && !switchingModel(id) ? await readPrompt(sessions, id) : null });
           }
           if (method === 'GET' && action === 'commands') { const session = sessions.get(id); return json(response, 200, await chatCommands(session.agent, session.cwd, { ...mcpOptions, stateDir })); }
           if (method === 'GET' && action === 'stats') {
-            const { supported, userMessages = 0, truncated = false, model = null } = await transcripts.read(sessions.get(id));
-            return json(response, 200, { supported, userMessages, truncated, model, handoff: handoffs.state(id) });
+            const session = sessions.get(id);
+            const { supported, userMessages = 0, truncated = false, model = null, effort = null, modelName = null } = await liveStats(session, await transcripts.read(session), stateDir);
+            return json(response, 200, { supported, userMessages, truncated, model, ...(modelName && { modelName }), effort, handoff: handoffs.state(id) });
           }
+          if (method === 'GET' && action === 'models') return json(response, 200, await modelOptions(sessions.get(id), stateDir));
+          if (method === 'POST' && action === 'model') return json(response, 200, await applyChoice(sessions, stateDir, id, { model: data.model ?? undefined, effort: data.effort ?? undefined }));
           if (method === 'GET' && action === 'context') return json(response, 200, await contextUsage.read(sessions.get(id)));
           if (method === 'POST' && action === 'context') return json(response, 200, await contextUsage.refresh(id));
           if (method === 'POST' && action === 'handoff') return json(response, 200, handoffs.start(id));
@@ -422,7 +465,7 @@ export async function createService({ repo, uiDir, stateDir, token = secret(), n
           }
           if (method === 'POST' && action === 'reorder') return json(response, 200, await sessions.reorder(id, data.targetId, data.position));
           if (method === 'POST' && action === 'input') return json(response, 200, sessions.input(id, data.text, { coordinator: data.paste !== false, submit: data.submit !== false }));
-          if (method === 'PATCH' && !action) return json(response, 200, typeof data.pinned === 'boolean' ? sessions.pin(id, data.pinned) : 'tabColor' in data ? sessions.color(id, data.tabColor) : 'group' in data ? await sessions.assign(id, data.group) : sessions.rename(id, data.name));
+          if (method === 'PATCH' && !action) return json(response, 200, typeof data.pinned === 'boolean' ? sessions.pin(id, data.pinned) : typeof data.unread === 'boolean' ? sessions.mark(id, data.unread) : 'handoffSnooze' in data ? sessions.snoozeHandoff(id, data.handoffSnooze) : 'tabColor' in data ? sessions.color(id, data.tabColor) : 'group' in data ? await sessions.assign(id, data.group) : sessions.rename(id, data.name));
           if (method === 'DELETE' && !action) return json(response, 200, await closeChat(id));
         }
         if (method === 'POST' && url.pathname === '/api/window') {
@@ -454,6 +497,9 @@ export async function createService({ repo, uiDir, stateDir, token = secret(), n
           return json(response, 200, { found });
         }
         if (method === 'POST' && url.pathname === '/api/open-link') {
+          if (data.reportOrigin !== undefined && data.reportOrigin !== 'null' && ![...files.sites.values()].some(site => site.origin === data.reportOrigin)) {
+            throw new Error('The link did not come from an active report origin.');
+          }
           const keys = parseEnv(await readFile(path.join(repo, '.env'), 'utf8').catch(() => ''));
           return json(response, 200, await openLink(data.url, keys.MRMAK_ALT_BROWSER || process.env.MRMAK_ALT_BROWSER));
         }
@@ -504,7 +550,7 @@ export async function createService({ repo, uiDir, stateDir, token = secret(), n
       if (!info.isFile()) throw new Error('File not found');
       await serveFile(request, response, file, info, {
         'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
-        'Content-Security-Policy': `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: ${files.origin}; media-src 'self' blob: ${files.origin}; connect-src 'self' ws://127.0.0.1:* ${files.origin}; frame-src ${files.origin}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`,
+        'Content-Security-Policy': `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: ${files.origin}; media-src 'self' blob: ${files.origin}; connect-src 'self' ws://127.0.0.1:* ${files.origin}; frame-src http://127.0.0.1:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`,
       });
     } catch (error) { if (!response.headersSent) json(response, error.status || 400, { error: publicError(error) }); }
   });
@@ -518,7 +564,7 @@ export async function createService({ repo, uiDir, stateDir, token = secret(), n
     wss.handleUpgrade(request, socket, head, ws => wss.emit('connection', ws));
   });
   wss.on('connection', ws => {
-    ws.authenticated = false; ws.sessionId = null;
+    ws.authenticated = false; ws.subscriptions = new Map();
     const authTimer = setTimeout(() => ws.close(1008, 'Authentication required'), 5000);
     ws.on('message', async raw => {
       try {
@@ -529,13 +575,20 @@ export async function createService({ repo, uiDir, stateDir, token = secret(), n
           send(ws, 'connected', { sessions: sessions.list(), selectedId, coordinator: coordinator.state }); return;
         }
         if (message.type === 'subscribe') {
-          ws.sessionId = message.id;
+          sessions.get(message.id);
+          // Only desktop Chats can retain a second visible terminal. Legacy
+          // subscriptions still replace the previous chat, including Workspace.
+          if (ws.surface !== 'chats' || message.additive !== true) ws.subscriptions.clear();
+          if (!ws.subscriptions.has(message.id) && ws.subscriptions.size >= 2) throw new Error('Only two chat panels can be subscribed at once.');
+          const subscription = {};
+          ws.subscriptions.set(message.id, subscription);
           const snapshot = await sessions.snapshot(message.id);
-          if (ws.sessionId === message.id) send(ws, 'snapshot', snapshot);
-        } else if (message.type === 'input') sessions.input(message.id, message.data);
+          if (ws.subscriptions.get(message.id) === subscription) send(ws, 'snapshot', snapshot);
+        } else if (message.type === 'unsubscribe') ws.subscriptions.delete(message.id);
+        else if (message.type === 'input') sessions.input(message.id, message.data);
         else if (message.type === 'resize') sessions.resize(message.id, message.cols, message.rows);
         else if (message.type === 'selected') { sessions.get(message.id); selectedId = message.id; settings.selectedId = selectedId; scheduleSettings(); }
-        else if (message.type === 'seen' && ws.surface === 'chats' && ws.sessionId === message.id && selectedId === message.id) sessions.seen(message.id, message.completionVersion);
+        else if (message.type === 'seen' && ws.surface === 'chats' && ws.subscriptions.has(message.id) && selectedId === message.id) sessions.seen(message.id, message.completionVersion);
         else if (message.type === 'workspace-route') { workspaceRoute = String(message.route || '').slice(0, 500); settings.workspaceRoute = workspaceRoute; scheduleSettings(); }
         else if (message.type === 'ping') send(ws, 'pong', {});
       } catch (error) { send(ws, 'service-error', { error: publicError(error) }); }
@@ -557,7 +610,7 @@ export async function createService({ repo, uiDir, stateDir, token = secret(), n
       for (const ws of wss.clients) ws.terminate();
       wss.close(); await sessions.close();
       server.closeAllConnections(); contentServer.closeAllConnections();
-      await Promise.all([new Promise(resolve => server.close(resolve)), new Promise(resolve => contentServer.close(resolve))]);
+      await Promise.all([new Promise(resolve => server.close(resolve)), new Promise(resolve => contentServer.close(resolve)), files.close()]);
     },
   };
 }

@@ -1,6 +1,6 @@
 [package]
 name = "mrsvin-workspace"
-version = "0.6.0"
+version = "0.6.6"
 description = "MrSvin workspace and independent agent terminals"
 authors = ["Mr. Mak Workspace contributors"]
 edition = "2021"

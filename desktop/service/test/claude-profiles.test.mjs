@@ -46,14 +46,16 @@ test('launch and resume retain the second profile, effort, native ID, hooks and 
     return { write() {}, resize() {}, onData() { return { dispose() {} }; }, onExit(callback) { exits.add(callback); return { dispose: () => exits.delete(callback) }; }, kill() { const callbacks = [...exits]; exits.clear(); for (const callback of callbacks) callback({ exitCode: 0 }); } };
   };
   try {
-    const chat = await sessions.create({ agent: 'claude2', name: 'Second Account', bypass: false });
+    const chat = await sessions.create({ agent: 'claude2', name: 'Second Account', bypass: false, model: 'sonnet' });
     assert.match(chat.nativeId, /^[a-f0-9-]{36}$/);
     assert.equal(chat.effort, 'xhigh');
+    assert.equal(chat.model, 'sonnet');
     assert.equal(launches[0].options.env.CLAUDE_CONFIG_DIR, path.join(stateDir, 'claude-2'));
     assert.ok(launches[0].options.env.MRMAK_CLAUDE_REQUESTS.endsWith(`${chat.id}.jsonl`));
-    const settings = JSON.parse(await readFile(usage.settingsFile, 'utf8'));
+    const settings = JSON.parse(await readFile(path.join(stateDir, 'claude-status', chat.id + '.settings.json'), 'utf8'));
     assert.ok(settings.hooks.PermissionRequest);
     assert.ok(settings.statusLine.command.includes('claude2-usage.json'));
+    assert.ok(settings.statusLine.command.includes(chat.id + '.json'));
     const transcript = await claudeTranscript(repo, chat.nativeId, path.join(stateDir, 'claude-2'));
     await mkdir(path.dirname(transcript), { recursive: true });
     await writeFile(transcript, '{}\n');
@@ -64,6 +66,7 @@ test('launch and resume retain the second profile, effort, native ID, hooks and 
     assert.ok(command.includes('--resume'));
     assert.ok(command.includes(chat.nativeId));
     assert.ok(command.includes('--effort'));
+    assert.ok(command.includes('--model') && command.includes('sonnet'));
     assert.ok(!command.includes('--dangerously-skip-permissions'));
     assert.equal(launches[1].options.env.CLAUDE_CONFIG_DIR, launches[0].options.env.CLAUDE_CONFIG_DIR);
     assert.equal((await sessions.nativeBoundary(sessions.get(chat.id), chat.nativeId)).file, transcript);

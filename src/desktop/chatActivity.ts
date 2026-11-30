@@ -13,6 +13,6 @@ export function chatActivityLabel(session: ChatSession) {
   if (session.unread) return working ? 'Working · unread result' : 'Finished · unread result'
   if (working) return 'Working'
   if (session.status !== 'running') return session.status === 'starting' ? 'Starting' : 'Stopped'
-  if (request) return 'Needs attention · check terminal'
-  return ['codex', 'claude', 'claude2', 'opencode'].includes(session.agent) ? 'Ready' : 'Terminal open'
+  if (request || session.activity === 'waiting') return 'Needs attention · check terminal'
+  return ['codex', 'claude', 'claude2', 'opencode', 'antigravity'].includes(session.agent) ? 'Ready' : 'Terminal open'
 }

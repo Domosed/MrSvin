@@ -1,14 +1,14 @@
 # MrSvin application patches
 
-This source fork is based on Mr. Mak Workspace 0.6.0, commit
-`fbb4004af6eb9226ed8a26518aad78b88406d1b9`. The patches below are part of the
+This source fork is based on Mr. Mak Workspace 0.6.6, commit
+`f096373fd0a7d02ce97d18ec5ce68c6bfcb98b54`. The patches below are part of the
 source and are included when the app is built. The repository contains no
 previous owner's cards, chat history, account keys or saved settings.
 
 ## 1. Claude and Codex usage panel
 
 The Usage button next to New chat opens plan-usage windows, reset times and
-links to the provider's usage page. No provider API is called to fetch limits.
+links to the provider's usage page. Both sources use local CLI records.
 
 - Claude Code supplies rate limits to `claude-statusline.mjs`, configured in
   the settings file passed to chats at launch. `claude-usage.mjs` reads its
@@ -259,10 +259,27 @@ Antigravity. The chat starts with that effort, and the last choice is the next
 default (XHigh at first). The settings route validates `defaultEffort`.
 Test: `effort-ui.mjs`.
 
+## 16. Launch model selection
+
+New chat remembers the launch model independently for Codex, Claude and Claude 2.
+
+## 17. Split right in desktop Chats
+
+Choose Split right on a chat to place it on the right of another open chat.
+Both panes have independent terminals, conversation views and drafts.
+Drag the divider or use its arrow keys to resize the panes.
+
+## 18. Antigravity quota and provider visibility
+
+Usage reads the official Antigravity CLI quota command on agy 1.1.11 or later.
+Each model group shows its available windows, used and remaining percentages
+and reset times. Show providers saves each checkbox in workspace settings.
+Claude 2 starts hidden. A hidden Antigravity panel skips quota requests.
+
 ## Checks and source-only build limits
 
 Run the checks listed in the README. `desktop:test:patches:ui` includes the
-seven local UI suites that the upstream aggregate script does not cover. UI checks
+local UI suites that the upstream aggregate script does not cover. UI checks
 use isolated state, fake agents and temporary browser profiles. The theme UI
 suite can time out at the system-theme emulation step; rerun that suite and run
 the later voice/mobile/Workspace suites independently if the aggregate stops.

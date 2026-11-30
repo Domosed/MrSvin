@@ -1,7 +1,7 @@
 # MrSvin Workspace
 
 A source fork of [Mr. Mak Workspace](https://github.com/witnesstodark/mr-mak-workspace)
-with fifteen application patches, based on Mr. Mak 0.6.0. It keeps the two desktop
+with eighteen application patches, based on Mr. Mak 0.6.6. It keeps the two desktop
 windows, real CLI agent terminals, Workspace reports and optional mobile access
 through Tailscale.
 
@@ -16,7 +16,7 @@ Workspace Yours and Arachne Character Lab.
 
 ## What the patches add
 
-- Claude and Codex usage meters, reset times and provider usage links.
+- Usage meters for Claude, Codex and Antigravity. Choose which providers to show and see the remaining quota per Antigravity model group.
 - One desktop notification when a heavily used limit resets.
 - Ctrl+click web links in the desktop app to open an alternate browser.
 - The Mr. Свин interface identity.
@@ -32,10 +32,11 @@ Workspace Yours and Arachne Character Lab.
 - Folder buttons that show mentioned files in Explorer, in answers and the terminal.
 - Quiet tones when a chat finishes or waits for an answer.
 - Buttons for the keys of a Codex side thread (`/btw`).
-- A reasoning effort choice in New chat.
+- Model and reasoning effort choices in New chat.
+- Two simultaneous desktop chats with Split right, independent inputs and a resizable divider.
 
 See [PATCHES.md](PATCHES.md) for the behavior, constraints and tests of each patch.
-Upstream 0.6.0 features are retained: the Conversation view, tab groups,
+Upstream 0.6.6 features are retained: the Conversation view, tab groups,
 editable Workspace cards, fresh-chat handoffs, Antigravity chats and mobile access.
 
 ## Set up from source

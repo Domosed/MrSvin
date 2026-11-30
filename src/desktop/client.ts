@@ -6,9 +6,12 @@ const params = new URLSearchParams(window.location.search)
 export const isDesktop = params.get('desktop') === '1'
 export const surface = params.get('surface') === 'chats' ? 'chats' : 'workspace'
 export const clientId = crypto.randomUUID()
-let token = params.get('token') || sessionStorage.getItem('mrmak.token') || ''
+const native = window as Window & { __MRMAK_BOOTSTRAP_TOKEN__?: string }
+let token = native.__MRMAK_BOOTSTRAP_TOKEN__ || params.get('token') || ''
+delete native.__MRMAK_BOOTSTRAP_TOKEN__
+// Remove credentials left by older versions. Authentication now stays in memory.
+sessionStorage.removeItem('mrmak.token')
 if (isDesktop && token) {
-  sessionStorage.setItem('mrmak.token', token)
   params.delete('token')
   history.replaceState(null, '', `${location.pathname}?${params}${location.hash}`)
 }
@@ -108,9 +111,19 @@ if (isDesktop) {
   // Reports cannot call the service, so their Ctrl+clicked links arrive as a
   // message. The click activates this window too; scripted requests are ignored.
   window.addEventListener('message', event => {
-    if (event.data?.type !== 'mrmak:open-link' || !state.contentBase || event.origin !== new URL(state.contentBase).origin || !navigator.userActivation?.isActive) return
+    if (event.data?.type !== 'mrmak:open-link' || !state.contentBase || !navigator.userActivation?.isActive) return
+    const contentOrigin = new URL(state.contentBase).origin
+    // In 0.6.2 HTML reports redirect from contentBase to their folder's local
+    // port; SVG reports keep an opaque origin. Require the actual report frame
+    // and a local report origin as well as the user activation checked above.
+    const fromReport = [...document.querySelectorAll<HTMLIFrameElement>('iframe')].some(frame => frame.contentWindow === event.source && new URL(frame.src, location.href).origin === contentOrigin)
+    const reportOrigin = event.origin === 'null' || /^http:\/\/127\.0\.0\.1:\d+$/.test(event.origin)
+    if (!fromReport || !reportOrigin || event.origin === location.origin) return
     const url = webUrl(event.data.url)
-    if (url) openWebLink(url.href, true)
+    if (url) api('/open-link', { url: url.href, reportOrigin: event.origin }).catch(error => {
+      if (error.message === 'The link did not come from an active report origin.') reportError(error)
+      else openWebLink(url.href)
+    })
   })
 }
 

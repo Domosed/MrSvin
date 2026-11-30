@@ -6,17 +6,19 @@ import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from '
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 
-const file = process.argv[2];
+const target = process.argv[2];
+const file = /-usage\.json$/.test(target || '') ? target : null;
+const footer = process.argv[3] || (target && path.basename(path.dirname(target)) === 'claude-status' ? target : null);
 const limit = value => {
   const usedPercentage = Number(value?.used_percentage), resetsAt = Number(value?.resets_at);
   return value && Number.isFinite(usedPercentage) && Number.isFinite(resetsAt) ? { usedPercentage, resetsAt } : null;
 };
 const read = target => { try { return JSON.parse(readFileSync(target, 'utf8')); } catch { return null; } };
 
-function save(target, value) {
+function save(target, value, stamp = true) {
   mkdirSync(path.dirname(target), { recursive: true });
   const temp = `${target}.${randomBytes(5).toString('hex')}.tmp`;
-  writeFileSync(temp, JSON.stringify({ ...value, updatedAt: new Date().toISOString() }, null, 2) + '\n');
+  writeFileSync(temp, JSON.stringify(stamp ? { ...value, updatedAt: new Date().toISOString() } : value, null, 2) + '\n');
   try { renameSync(temp, target); } catch { try { unlinkSync(temp); } catch { /* Already gone. */ } }
 }
 
@@ -45,8 +47,25 @@ function recordContext(data) {
 setTimeout(() => process.exit(0), 5000).unref();
 try {
   const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(chunk);
+  let bytes = 0;
+  for await (const chunk of process.stdin) {
+    bytes += chunk.length;
+    if (bytes > 2_000_000) process.exit(0);
+    chunks.push(chunk);
+  }
   const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  if (footer) {
+    // Only what the footer shows; no paths, names or transcript locations.
+    const state = {
+      at: Date.now(),
+      sessionId: typeof data.session_id === 'string' ? data.session_id : null,
+      version: typeof data.version === 'string' ? data.version : null,
+      model: { id: typeof data.model?.id === 'string' ? data.model.id : null, displayName: typeof data.model?.display_name === 'string' ? data.model.display_name : null },
+      effort: typeof data.effort?.level === 'string' ? data.effort.level : null,
+    };
+    try { save(footer, state, false); } catch { /* The next update retries. */ }
+  }
+  if (!file) process.exit(0);
   try { recordContext(data); } catch { /* The next update retries. */ }
   const limits = data?.rate_limits;
   const usage = { fiveHour: limit(limits?.five_hour), sevenDay: limit(limits?.seven_day), spendLimit: limit(limits?.spend_limit) };

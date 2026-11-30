@@ -6,6 +6,7 @@ import { readJson } from './util.mjs';
 import { usageWindows } from './usage.mjs';
 import { requestHookCommand, requestHooks } from './requests.mjs';
 import { claudeConfigDir } from './claude-profiles.mjs';
+import { statusFolder } from './claude-status.mjs';
 
 export const statusLineScript = fileURLToPath(new URL('./claude-statusline.mjs', import.meta.url));
 const slashes = value => value.replaceAll('\\', '/');
@@ -38,15 +39,19 @@ export class ClaudeUsage {
   // Returns the --settings file for a Claude chat, or undefined to launch it unchanged.
   // It carries the usage status line and the hook that reports permission prompts
   // (requests.mjs). Hooks add to the user's own; a status line would replace theirs.
-  prepare(cwd, env) {
+  prepare(cwd, env, sessionId) {
     try {
       const hook = requestHookCommand(), statusLine = !!this.command && !this.customStatusLine(cwd);
       if (!statusLine && !hook) return undefined;
-      const file = statusLine ? this.settingsFile : this.hooksFile;
-      const settings = JSON.stringify({ ...(statusLine && { statusLine: { type: 'command', command: this.command, padding: 0 } }), ...(hook && { hooks: requestHooks(hook) }) }, null, 2) + '\n';
+      // Both the account meter and the per-chat footer consume one status line.
+      const footer = sessionId && /^[a-z\d-]{1,100}$/i.test(sessionId) ? path.join(statusFolder(this.stateDir), sessionId + '.json') : null;
+      const useFooter = statusLine && footer && !footer.includes("'");
+      const file = useFooter ? path.join(statusFolder(this.stateDir), sessionId + '.settings.json') : statusLine ? this.settingsFile : this.hooksFile;
+      const command = useFooter ? this.command + " '" + slashes(footer) + "'" : this.command;
+      const settings = JSON.stringify({ ...(statusLine && { statusLine: { type: 'command', command, padding: 0 } }), ...(hook && { hooks: requestHooks(hook) }) }, null, 2) + '\n';
       let current = '';
       try { current = readFileSync(file, 'utf8'); } catch { /* Written below. */ }
-      if (current !== settings) { mkdirSync(this.stateDir, { recursive: true }); writeFileSync(file, settings); }
+      if (current !== settings) { mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, settings); }
       // The installed app bundles Node; make it reachable when Node is not on PATH.
       const key = pathKey(env);
       const folders = String(env[key] || '').split(path.delimiter);

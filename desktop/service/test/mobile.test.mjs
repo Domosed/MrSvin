@@ -20,6 +20,7 @@ async function fixture(t) {
   const writes = [];
   sessions.get = value => { assert.equal(value, id); return session; };
   sessions.list = () => [session]; sessions.input = (_id, value) => writes.push(value);
+  sessions.read = async () => ({ screen: session.screen || '' }); sessions.keys = (_id, value) => writes.push(value);
   sessions.snapshot = async () => ({ session, sequence: 1, data: 'hello' });
   sessions.seen = () => {};
   const transport = { probe: async () => ({ installed: true, ready: true }), enable: async origin => ({ origin }), disable: async () => {} };
@@ -40,6 +41,38 @@ async function fixture(t) {
   return { gateway, request, pair, repo, writes, id, session, closed };
 }
 
+test('pairing throttles each source independently and invalidates repeatedly guessed codes', async t => {
+  const { gateway, request } = await fixture(t);
+  for (let i = 0; i < 60; i++) gateway.rateLimit('peer-one');
+  assert.throws(() => gateway.rateLimit('peer-one'), /Too many/);
+  gateway.rateLimit('peer-two');
+  gateway.rates.get('claim:peer-one').at -= 61000; gateway.rateLimit('peer-one');
+  assert.equal(gateway.source({ socket: { remoteAddress: '127.0.0.1' }, headers: { 'x-forwarded-for': '100.64.0.2' } }), '100.64.0.2');
+  assert.equal(gateway.source({ socket: { remoteAddress: '100.64.0.1' }, headers: { 'x-forwarded-for': '100.64.0.2' } }), '100.64.0.1');
+  assert.equal(gateway.source({ socket: { remoteAddress: '127.0.0.1' }, headers: { 'x-forwarded-for': '100.64.0.2, 100.64.0.3' } }), '127.0.0.1');
+  const qr = await gateway.newPairing();
+  for (let i = 0; i < 10; i++) assert.throws(() => gateway.claim({ token: 'wrong' }, 'peer-two'), /expired/);
+  assert.equal(gateway.pairing, null);
+  assert.throws(() => gateway.claim({ token: new URL(qr.url).hash.slice(6) }, 'peer-three'), /expired/);
+  const fresh = await gateway.newPairing(), pending = gateway.claim({ token: new URL(fresh.url).hash.slice(6) }, 'peer-three');
+  for (let i = 0; i < 10; i++) assert.equal((await request('/pair/finish', { ...pending, claim: 'wrong' })).status, 403);
+  assert.equal(gateway.pending.has(pending.id), false);
+});
+
+test('paired phones expire after 30 idle days and active use refreshes lastSeen', async t => {
+  const { gateway, pair, request } = await fixture(t), connected = await pair();
+  const device = gateway.state.devices.find(item => item.id === connected.pending.id);
+  device.lastSeen = new Date(Date.now() - 29 * 86400000).toISOString();
+  assert.equal((await request('/bootstrap', undefined, connected.cookie)).status, 200);
+  assert.ok(Date.now() - Date.parse(device.lastSeen) < 10000);
+  device.lastSeen = new Date(Date.now() - 31 * 86400000).toISOString();
+  assert.equal((await request('/bootstrap', undefined, connected.cookie)).status, 401);
+  assert.equal(gateway.status().devices.length, 0);
+  device.lastSeen = null; device.createdAt = new Date().toISOString();
+  assert.equal(gateway.validDevice(device), true);
+  device.expires = Date.now() - 1; assert.equal(gateway.validDevice(device), false);
+});
+
 test('terminal navigation sends all four arrows only from a paired same-origin phone', async t => {
   const { request, pair, id, writes, session, gateway } = await fixture(t), device = await pair();
   const route = `/sessions/${id}/key`;
@@ -54,6 +87,24 @@ test('terminal navigation sends all four arrows only from a paired same-origin p
   session.agent = 'codex'; await gateway.revoke(device.pending.id);
   assert.equal((await request(route, { key: 'right' }, device.cookie)).status, 401);
   assert.equal(writes.length, 4);
+});
+
+test('a paired phone reads the terminal menu with its conversation and answers it once', async t => {
+  const { request, pair, id, writes, session, gateway } = await fixture(t), device = await pair();
+  gateway.transcripts.read = async () => ({ supported: true, messages: [] });
+  session.screen = ['Allow command?', '$ echo phone', '', '> 1. Yes, proceed', '  2. No', 'Press enter to confirm'].join('\n');
+  const { data } = await request(`/sessions/${id}/messages`, undefined, device.cookie);
+  assert.deepEqual([data.prompt.question, data.prompt.detail, data.prompt.options], ['Allow command?', ['$ echo phone'], ['Yes, proceed', 'No']]);
+  const route = `/sessions/${id}/prompt`, answer = { id: data.prompt.id, choice: 0 };
+  assert.equal((await request(route, answer)).status, 401);
+  assert.equal((await request(route, answer, device.cookie, { Origin: 'https://unrelated.example' })).status, 403);
+  assert.equal((await request(route, { ...answer, id: 'stale' }, device.cookie)).status, 409);
+  assert.deepEqual(writes, []);
+  assert.equal((await request(route, answer, device.cookie)).status, 200);
+  assert.deepEqual(writes, ['\r']);
+  assert.equal((await request(route, answer, device.cookie)).status, 409);
+  session.process = null;
+  assert.equal((await request(`/sessions/${id}/messages`, undefined, device.cookie)).data.prompt, null);
 });
 
 test('mobile close uses the shared close action, retains history and rejects untrusted requests', async t => {
@@ -336,4 +387,38 @@ test('a phone starts chats only in a listed project folder', async t => {
   const outside = await request('/sessions', { agent: agent.id, name: 'Elsewhere', cwd: os.tmpdir() }, device.cookie);
   assert.equal(outside.status, 400); assert.match(outside.data.error, /project from the list/);
   assert.deepEqual(created, [project, repo]);
+});
+
+test('report list carries a valid cover, phase and progress, and drops anything that cannot be drawn', async t => {
+  const { gateway, pair, request, repo } = await fixture(t), device = await pair();
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jvWQAAAAASUVORK5CYII=', 'base64');
+  const outside = await mkdtemp(path.join(os.tmpdir(), 'mrmak-mobile-cover-outside-'));
+  await writeFile(path.join(outside, 'secret.png'), png);
+  await mkdir(path.join(repo, 'workspace/example/media'), { recursive: true });
+  await writeFile(path.join(repo, 'workspace/example/media/cover.png'), png);
+  await writeFile(path.join(repo, 'workspace/example/notes.html'), '<h1>Not an image</h1>');
+  await symlink(outside, path.join(repo, 'workspace/example/out'), process.platform === 'win32' ? 'junction' : 'dir');
+  const steps = [{ name: 'Report', path: 'notes.html' }], base = { folder: 'example', category: 'game', created: '2026-10-17', steps };
+  await writeFile(path.join(repo, 'workspace/workspace.json'), JSON.stringify({ entities: [
+    { ...base, id: 'good', title: 'Good', cover: 'media/cover.png', progress: { done: 3, total: 8, label: ' M1 ' }, phase: '  Alpha  ' },
+    { ...base, id: 'escape', title: 'Escape', cover: '../../../secret.png', progress: { done: 9, total: 8 }, phase: 7 },
+    { ...base, id: 'html', title: 'Html', cover: 'notes.html', progress: { done: 0, total: 0 } },
+    { ...base, id: 'missing', title: 'Missing', cover: 'media/missing.png', progress: { done: '3', total: 8 }, phase: '   ' },
+    { ...base, id: 'linked', title: 'Linked', cover: 'out/secret.png', progress: { done: -1, total: 5 } },
+    { ...base, id: 'bare', title: 'Bare' },
+    { ...base, id: 'full', title: 'Full', progress: { done: 8, total: 8 }, cover: 7 },
+  ] }));
+  const list = (await request('/reports', undefined, device.cookie)).data, byId = id => list.find(item => item.id === id);
+  assert.match(byId('good').cover, /^\/mobile\/api\/reports\/good\/cover\?v=\d+$/);
+  assert.deepEqual(byId('good').progress, { done: 3, total: 8, label: 'M1' }); assert.equal(byId('good').phase, 'Alpha');
+  assert.deepEqual(byId('full').progress, { done: 8, total: 8 });
+  for (const id of ['escape', 'html', 'missing', 'linked', 'bare']) for (const key of ['cover', 'progress', 'phase']) assert.ok(!(key in byId(id)), `${id} must not carry ${key}`);
+  assert.ok(!('cover' in byId('full')) && !('phase' in byId('full')));
+  const cover = id => fetch(`${gateway.origin}/mobile/api/reports/${id}/cover`, { headers: device.cookie ? { Cookie: device.cookie } : {} });
+  const served = await fetch(`${gateway.origin}${byId('good').cover}`, { headers: { Cookie: device.cookie } });
+  assert.equal(served.status, 200); assert.equal(served.headers.get('content-type'), 'image/png'); assert.deepEqual(Buffer.from(await served.arrayBuffer()), png);
+  for (const id of ['escape', 'html', 'missing', 'linked', 'bare', 'unknown', '%E0%A4%A']) assert.equal((await cover(id)).status, 404, id);
+  assert.equal((await fetch(`${gateway.origin}${byId('good').cover}`)).status, 401);
+  await gateway.revoke(device.pending.id);
+  assert.equal((await fetch(`${gateway.origin}${byId('good').cover}`, { headers: { Cookie: device.cookie } })).status, 401);
 });

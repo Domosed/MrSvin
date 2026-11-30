@@ -7,7 +7,7 @@ import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createService } from '../server.mjs';
-import { launchBrowser } from './browser.mjs';
+import { launchBrowser, desktopAuth } from './browser.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 await mkdir(path.join(root, '.cache'), { recursive: true });
@@ -31,6 +31,7 @@ try {
   };
   browser = await launchBrowser();
   const page = await browser.newPage({ viewport: { width: 900, height: 600 } });
+  await desktopAuth(page.context(), service.urls.workspace);
   page.setDefaultTimeout(8000);
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   const names = () => page.locator('.chat-tabs .chat-tab-name').allTextContents();
@@ -43,6 +44,12 @@ try {
   assert.deepEqual(await names(), ['Director', 'Network', 'Animator', 'Combat']);
   assert.deepEqual(await page.locator('.chat-group-chip .chip-name').allTextContents(), ['ThugLife', 'Dungeon']);
   assert.deepEqual(await page.locator('.chat-group-chip small').allTextContents(), ['2', '1']);
+
+  // Existing project-group keyboard controls now move native named groups.
+  await chip('ThugLife').focus(); await page.keyboard.press('Alt+ArrowRight');
+  await expect.poll(names).toEqual(['Animator', 'Director', 'Network', 'Combat']);
+  await chip('ThugLife').focus(); await page.keyboard.press('Alt+ArrowLeft');
+  await expect.poll(names).toEqual(['Director', 'Network', 'Animator', 'Combat']);
 
   // Collapse hides every member except the selected one, and the choice survives a reload.
   await chip('ThugLife').click();
@@ -58,7 +65,7 @@ try {
   // Right-click: move an ungrouped tab into an existing group, then into a new one, then ungroup from the chip.
   await tab('Animator').click({ button: 'right' });
   await page.locator('.tab-menu').waitFor();
-  assert.deepEqual(await page.locator('.tab-menu [role=menuitem]').allTextContents(), ['Rename chat', 'Pin in History', 'Dungeon', 'ThugLife', 'Show working folder', 'Clear terminal scrollback', 'Close tab · keep in History'], 'the tab menu keeps the chat settings and offers groups most recently active first');
+  assert.deepEqual((await page.locator('.tab-menu [role=menuitem]').allTextContents()).map(text => text.trim()), ['Split right', 'Rename chat', 'Pin in History', 'Mark as unread', 'Dungeon', 'ThugLife', 'Show working folder', 'Clear terminal scrollback', 'Close tab · keep in History'], 'the tab menu keeps the chat settings and offers groups most recently active first');
   await page.locator('.tab-menu [aria-label="Rose tab color"]').click();
   await page.locator('.chat-tab.has-color').filter({ hasText: 'Animator' }).waitFor();
   assert.equal(service.sessions.get('g-2').tabColor, '#dba3bb');
@@ -125,6 +132,7 @@ try {
 
   // New chat offers the known groups and files the new tab under the chosen one.
   await page.getByRole('button', { name: 'New chat', exact: true }).click();
+  await page.locator('.desk-dialog summary', { hasText: /^More options/ }).click();
   const picker = page.locator('.desk-dialog select[aria-label="Group"]');
   assert.deepEqual(await picker.locator('option').allTextContents(), ['No group', 'Dungeon', 'ThugLife', 'New group…']);
   await page.locator('.desk-dialog input[placeholder*="Dream Game"]').fill('Producer');

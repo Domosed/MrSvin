@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { isIP } from 'node:net';
 import path from 'node:path';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -15,6 +16,8 @@ import { ConversationTranscripts } from './mobile-transcript.mjs';
 import { projectKey, recentProjects } from './recent-projects.mjs';
 import { MobileReports } from './mobile-reports.mjs';
 import { MobileDictation } from './mobile-dictation.mjs';
+import { answerPrompt, readPrompt } from './terminal-prompt.mjs';
+import { MobilePush } from './mobile-push.mjs';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
@@ -22,21 +25,23 @@ const uuid = value => typeof value === 'string' && /^[a-f0-9-]{36}$/i.test(value
 const COOKIE = 'mrmak_mobile';
 const PAIR_TTL = 5 * 60 * 1000;
 const DEVICE_TTL = 180 * 24 * 60 * 60 * 1000;
+const DEVICE_IDLE_TTL = 30 * 24 * 60 * 60 * 1000;
 const send = (ws, value) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(value)); };
 
 export class MobileGateway {
-  constructor({ repo, uiDir, stateDir, sessions, attachments, settings, changed, closeChat, transport = new TailscaleTransport(), dictation = new MobileDictation(repo), chooseDictation, readAloud = new LocalReadAloud(repo), transcripts = new ConversationTranscripts(stateDir) }) {
+  constructor({ repo, uiDir, stateDir, sessions, attachments, settings, changed, closeChat, transport = new TailscaleTransport(), dictation = new MobileDictation(repo), chooseDictation, readAloud = new LocalReadAloud(repo), transcripts = new ConversationTranscripts(stateDir), sendPush }) {
     Object.assign(this, { repo, uiDir, sessions, attachments, settings, changed, closeChat, transport });
     this.file = path.join(stateDir, 'mobile-access.json');
     this.saves = Promise.resolve(); this.pending = new Map(); this.clients = new Set(); this.inflight = new Map(); this.uploads = new Map(); this.queues = new Map();
-    this.transcripts = transcripts; this.conversationMedia = new ConversationMedia(); this.active = false; this.error = ''; this.origin = ''; this.rate = { at: Date.now(), count: 0 };
-    this.reports = new MobileReports(this);
+    this.transcripts = transcripts; this.conversationMedia = new ConversationMedia(); this.active = false; this.error = ''; this.origin = ''; this.rates = new Map();
+    this.reports = new MobileReports(this); this.push = new MobilePush(this, sendPush);
     this.readAloud = readAloud; this.dictation = dictation; this.chooseDictation = chooseDictation;
   }
   async init() {
     this.state = { enabled: false, devices: [], receipts: [], ...await readJson(this.file, {}) };
     // A process restart cannot prove whether an interrupted write reached the CLI.
     for (const receipt of this.state.receipts) if (receipt.status === 'sending') receipt.status = 'uncertain';
+    this.push.watch(this.sessions.list());
     this.server = http.createServer((request, response) => this.request(request, response));
     this.server.requestTimeout = 30000; this.server.headersTimeout = 15000;
     await new Promise((resolve, reject) => { this.server.once('error', reject); this.server.listen(0, '127.0.0.1', resolve); });
@@ -51,7 +56,7 @@ export class MobileGateway {
       } catch { socket.destroy(); }
     });
     this.handlers = {
-      session: session => { if (session.agent !== 'shell') this.broadcast({ type: 'session', session }); },
+      session: session => { if (session.agent !== 'shell') { this.broadcast({ type: 'session', session }); this.push.session(session); } },
       output: output => { for (const ws of this.clients) if (ws.sessionId === output.id) { if (ws.bufferedAmount > 2 * 1024 * 1024) ws.close(1013, 'Reconnect'); else send(ws, { type: 'output', ...output }); } },
       'screen-cleared': value => this.broadcast({ type: 'screen-cleared', ...value }),
       'terminal-resized': value => this.broadcast({ type: 'terminal-resized', ...value }),
@@ -62,7 +67,7 @@ export class MobileGateway {
       if (this.pairing?.expires < Date.now()) this.pairing = null;
       for (const [id, upload] of this.uploads) if (upload.expires < Date.now()) this.uploads.delete(id);
       for (const ws of this.clients) {
-        if (!this.state.devices.some(device => device.id === ws.deviceId && device.expires > Date.now()) || ws.alive === false) ws.terminate();
+        if (!this.state.devices.some(device => device.id === ws.deviceId && this.validDevice(device)) || ws.alive === false) ws.terminate();
         else { ws.alive = false; ws.ping(); }
       }
     }, 30000); this.timer.unref();
@@ -76,7 +81,7 @@ export class MobileGateway {
   status() {
     return {
       enabled: this.active, origin: this.active ? this.origin : '', error: this.error,
-      devices: this.state.devices.filter(device => device.expires > Date.now()).map(({ hash: _hash, ...device }) => ({ ...device, connected: [...this.clients].some(ws => ws.deviceId === device.id && ws.readyState === WebSocket.OPEN) })),
+      devices: this.state.devices.filter(device => this.validDevice(device)).map(({ hash: _hash, push: _push, ...device }) => ({ ...device, connected: [...this.clients].some(ws => ws.deviceId === device.id && ws.readyState === WebSocket.OPEN) })),
       pending: [...this.pending.values()].filter(item => item.expires > Date.now() && !item.approved).map(({ id, name, code, expires }) => ({ id, name, code, expires })),
     };
   }
@@ -108,14 +113,29 @@ export class MobileGateway {
     const url = `${this.origin}/mobile/#pair=${token}`;
     return { url, code, expires, qr: await QRCode.toDataURL(url, { width: 280, margin: 2, errorCorrectionLevel: 'M' }) };
   }
-  rateLimit() {
-    if (Date.now() - this.rate.at > 60000) this.rate = { at: Date.now(), count: 0 };
-    if (++this.rate.count > 60) fail('Too many pairing attempts. Wait a minute and try again.', 429);
+  source(request) {
+    const remote = request?.socket?.remoteAddress || 'local';
+    // Serve overwrites X-Forwarded-For with the tailnet peer's IP. Only trust it
+    // from our loopback proxy, never a remote socket or a client-supplied chain.
+    const forwarded = request?.headers?.['x-forwarded-for'];
+    return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote) && typeof forwarded === 'string' && isIP(forwarded) ? forwarded : remote;
   }
-  claim(data) {
-    this.rateLimit();
-    if (typeof data.token !== 'string' || !this.pairing || this.pairing.expires < Date.now() || !(equalSecret(this.pairing.hash, digest(data.token)) || equalSecret(this.pairing.codeHash, digest(data.token)))) fail('This QR code has expired or was already used. Create a new one in Chats.', 403);
-    if (this.state.devices.filter(item => item.expires > Date.now()).length >= 8) fail('Disconnect an old device before adding another.');
+  rateLimit(source = 'local', route = 'claim') {
+    const now = Date.now(), key = `${route}:${source}`;
+    for (const [key, rate] of this.rates) if (now - rate.at >= 60000) this.rates.delete(key);
+    if (!this.rates.has(key)) {
+      if (this.rates.size >= 1024) this.rates.delete(this.rates.keys().next().value);
+      this.rates.set(key, { at: now, count: 0 });
+    }
+    if (++this.rates.get(key).count > 60) fail('Too many pairing attempts. Wait a minute and try again.', 429);
+  }
+  claim(data, source = 'local') {
+    this.rateLimit(source);
+    if (typeof data.token !== 'string' || data.token.length > 100 || !this.pairing || this.pairing.expires < Date.now() || !(equalSecret(this.pairing.hash, digest(data.token)) || equalSecret(this.pairing.codeHash, digest(data.token)))) {
+      if (this.pairing && (this.pairing.failures = (this.pairing.failures || 0) + 1) >= 10) { this.pairing = null; this.notify(); }
+      fail('This QR code has expired or was already used. Create a new one in Chats.', 403);
+    }
+    if (this.state.devices.filter(item => this.validDevice(item)).length >= 8) fail('Disconnect an old device before adding another.');
     this.pairing = null;
     const id = randomUUID(), claim = secret(), code = String(randomInt(100000, 1000000));
     const name = String(data.name || 'My phone').replace(/[\x00-\x1f\x7f<>]/g, '').trim().slice(0, 60) || 'My phone';
@@ -142,11 +162,20 @@ export class MobileGateway {
   cookie(value, remove = false) {
     return `${COOKIE}=${value}; HttpOnly; SameSite=Strict; Path=/mobile/; Max-Age=${remove ? 0 : DEVICE_TTL / 1000}${this.origin.startsWith('https:') ? '; Secure' : ''}`;
   }
+  validDevice(device) {
+    const lastSeen = Date.parse(device.lastSeen || device.createdAt);
+    return device.expires > Date.now() && Number.isFinite(lastSeen) && Date.now() - lastSeen < DEVICE_IDLE_TTL;
+  }
+  touch(device) {
+    if (Date.now() - Date.parse(device.lastSeen || 0) < 60000) return;
+    device.lastSeen = new Date().toISOString(); this.save().catch(() => {});
+  }
   device(request) {
     const credential = String(request.headers.cookie || '').split(';').map(item => item.trim()).find(item => item.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
     if (!credential || credential.length > 100) fail('Connect this phone from the QR code in Mr. Свин Chats.', 401);
-    const hash = digest(credential), device = this.state.devices.find(item => item.expires > Date.now() && equalSecret(item.hash, hash));
+    const hash = digest(credential), device = this.state.devices.find(item => this.validDevice(item) && equalSecret(item.hash, hash));
     if (!device) fail('This phone is disconnected. Scan a new QR code in Chats.', 401);
+    this.touch(device);
     return device;
   }
   checkRequest(request, mutation = false) {
@@ -170,21 +199,30 @@ export class MobileGateway {
   list() { return this.sessions.list().filter(item => item.agent !== 'shell'); }
   projects() { return recentProjects({ repo: this.repo, sessions: this.sessions.list(), pinned: this.settings().pinnedProjects || [] }); }
   broadcast(event) { for (const ws of this.clients) send(ws, event); }
+  // A paired phone shows this chat on its screen now. The phone closes its socket
+  // when it is hidden and reports the chat it shows while visible.
+  watching(id) {
+    return [...this.clients].some(ws => ws.readyState === WebSocket.OPEN && ws.viewing === id && this.state.devices.some(device => device.id === ws.deviceId && this.validDevice(device)));
+  }
   connect(ws, device) {
-    ws.deviceId = device.id; ws.alive = true; ws.sessionId = null; this.clients.add(ws);
+    ws.deviceId = device.id; ws.alive = true; ws.sessionId = null; ws.viewing = null; this.clients.add(ws);
     device.lastSeen = new Date().toISOString(); this.save().catch(() => {}); this.notify();
     send(ws, { type: 'connected', sessions: this.list() });
-    ws.on('pong', () => { ws.alive = true; });
+    ws.on('pong', () => { ws.alive = true; if (this.validDevice(device)) this.touch(device); });
     ws.on('message', async raw => {
       try {
-        if (!this.active || !this.state.devices.some(item => item.id === device.id && item.expires > Date.now())) return ws.close(1008, 'Disconnected');
+        if (!this.active || !this.state.devices.some(item => item.id === device.id && this.validDevice(item))) return ws.close(1008, 'Disconnected');
         const event = JSON.parse(raw.toString());
         if (event.type === 'subscribe') {
           this.session(event.id); ws.sessionId = event.id;
           const snapshot = await this.sessions.snapshot(event.id);
           if (ws.sessionId === event.id) send(ws, { type: 'snapshot', ...snapshot });
         } else if (event.type === 'seen' && ws.sessionId === event.id) this.sessions.seen(event.id, event.completionVersion);
-        else if (event.type === 'ping') send(ws, { type: 'pong' });
+        else if (event.type === 'viewing') {
+          if (event.id !== null && !uuid(event.id)) fail('This mobile action is not available.');
+          if (event.id !== null) this.session(event.id);
+          ws.viewing = event.id;
+        } else if (event.type === 'ping') send(ws, { type: 'pong' });
         else fail('This mobile action is not available.');
       } catch (error) { send(ws, { type: 'error', error: publicError(error) }); }
     });
@@ -222,7 +260,7 @@ export class MobileGateway {
       const delivery = previous.catch(() => {}).then(async () => {
         const current = this.session(id), process = current.process;
         if (!process) { receipt.status = 'failed'; receipt.error = 'The chat stopped before delivery.'; return; }
-        if (!this.active || !this.state.devices.some(item => item.id === device.id)) { receipt.status = 'failed'; receipt.error = 'This phone was disconnected before delivery.'; return; }
+        if (!this.active || !this.state.devices.some(item => item.id === device.id && this.validDevice(item))) { receipt.status = 'failed'; receipt.error = 'This phone was disconnected before delivery.'; return; }
         const clean = `${text}${paths.length ? '\n' + attachmentText(paths, current.agent) : ''}`.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').replaceAll('\r', '');
         try {
           // A whole prompt is pasted in one write; desktop selection/geometry is untouched.
@@ -250,11 +288,14 @@ export class MobileGateway {
         const binary = route === '/mobile/api/images' || route === '/mobile/api/transcribe';
         if (mutation && !binary && !String(request.headers['content-type'] || '').startsWith('application/json')) fail('JSON is required', 415);
         const data = mutation && !binary ? await body(request, 256 * 1024) : {};
-        if (method === 'POST' && route === '/mobile/api/pair') return json(response, 200, this.claim(data));
+        if (method === 'POST' && route === '/mobile/api/pair') return json(response, 200, this.claim(data, this.source(request)));
         if (method === 'POST' && route === '/mobile/api/pair/finish') {
-          this.rateLimit();
+          this.rateLimit(this.source(request), 'finish');
           const pending = this.pending.get(data.id);
-          if (!pending || pending.expires < Date.now() || typeof data.claim !== 'string' || !equalSecret(pending.claimHash, digest(data.claim))) fail('Connection request expired. Scan a new QR code.', 403);
+          if (!pending || pending.expires < Date.now() || typeof data.claim !== 'string' || data.claim.length > 100 || !equalSecret(pending.claimHash, digest(data.claim))) {
+            if (pending && (pending.failures = (pending.failures || 0) + 1) >= 10) { this.pending.delete(data.id); this.notify(); }
+            fail('Connection request expired. Scan a new QR code.', 403);
+          }
           if (!pending.approved) return json(response, 202, { status: 'waiting' });
           response.setHeader('Set-Cookie', this.cookie(pending.credential));
           return json(response, 200, { status: 'connected' });
@@ -263,12 +304,16 @@ export class MobileGateway {
         if (method === 'GET' && route === '/mobile/api/read-aloud') return json(response, 200, await this.readAloud.status());
         const media = /^\/mobile\/api\/sessions\/([a-f0-9-]{36})\/media\/([a-zA-Z0-9_-]{43})$/.exec(route);
         if (media && ['GET', 'HEAD'].includes(method)) { this.session(media[1]); return await this.conversationMedia.serve(request, response, media[1], media[2], device.id, url.searchParams.get('download') === '1'); }
+        if (method === 'GET' && route === '/mobile/api/push') return json(response, 200, await this.push.status(device));
+        if (method === 'POST' && route === '/mobile/api/push') return json(response, 200, await this.push.subscribe(device, data.subscription));
         if (method === 'GET' && route === '/mobile/api/dictation') return json(response, 200, await this.dictation.status());
         if (method === 'POST' && route === '/mobile/api/dictation') return json(response, 200, await this.chooseDictation(data.provider));
-        if (method === 'POST' && route === '/mobile/api/transcribe') return json(response, 200, await this.dictation.transcribe(request, device.id, () => this.active && this.state.devices.some(item => item.id === device.id && item.expires > Date.now())));
+        if (method === 'POST' && route === '/mobile/api/transcribe') return json(response, 200, await this.dictation.transcribe(request, device.id, () => this.active && this.state.devices.some(item => item.id === device.id && this.validDevice(item))));
         if (method === 'GET' && route === '/mobile/api/reports') return json(response, 200, await this.reports.list());
+        const cover = /^\/mobile\/api\/reports\/([^/]+)\/cover$/.exec(route);
+        if (cover && ['GET', 'HEAD'].includes(method)) return await this.reports.serveCover(request, response, cover[1]);
         if (method === 'POST' && route === '/mobile/api/reports/open') return json(response, 200, await this.reports.open(device, data));
-        if (method === 'GET' && route === '/mobile/api/bootstrap') return json(response, 200, { sessions: this.list(), agents: inventory().filter(item => item.id !== 'shell'), device: { id: device.id, name: device.name }, defaultAgent: this.settings().defaultAgent, defaultBypass: this.settings().defaultBypass, dictation: await this.dictation.status() });
+        if (method === 'GET' && route === '/mobile/api/bootstrap') return json(response, 200, { sessions: this.list(), agents: inventory().filter(item => item.id !== 'shell'), device: { id: device.id, name: device.name }, defaultAgent: this.settings().defaultAgent, defaultBypass: this.settings().defaultBypass, dictation: await this.dictation.status(), mutedChats: this.push.muted() });
         if (method === 'POST' && route === '/mobile/api/disconnect') { await this.revoke(device.id); response.setHeader('Set-Cookie', this.cookie('', true)); return json(response, 200, { disconnected: true }); }
         if (method === 'POST' && route === '/mobile/api/images') {
           if (this.uploads.size >= 150) fail('Too many pending images. Try again later.', 429);
@@ -284,22 +329,25 @@ export class MobileGateway {
           // A phone can only choose a folder already used on this computer, never type a path.
           const project = data.cwd === undefined ? null : (await this.projects()).find(item => typeof data.cwd === 'string' && projectKey(item.path) === projectKey(data.cwd));
           if (data.cwd !== undefined && !project) fail('Choose a project from the list.');
-          return json(response, 201, await this.sessions.create({ agent: data.agent, name: data.name, cwd: project?.path || this.repo, bypass: this.settings().defaultBypass === true }));
+          return json(response, 201, await this.sessions.create({ agent: data.agent, name: data.name, cwd: project?.path || this.repo, bypass: this.settings().defaultBypass === true, effort: this.settings().defaultEffort }));
         }
-        const match = /^\/mobile\/api\/sessions\/([a-f0-9-]{36})\/(messages|send|resume|close|key|read-aloud)$/.exec(route);
+        const match = /^\/mobile\/api\/sessions\/([a-f0-9-]{36})\/(messages|send|resume|close|key|prompt|read-aloud|mute)$/.exec(route);
         if (match) {
           const session = this.session(match[1]);
-          if (method === 'GET' && match[2] === 'messages') return json(response, 200, await this.conversationMedia.present(await this.transcripts.read(session), session, device.id));
+          // The same terminal menu and one-use answer the desktop Conversation offers.
+          if (method === 'GET' && match[2] === 'messages') return json(response, 200, { ...(await this.conversationMedia.present(await this.transcripts.read(session), session, device.id)), prompt: session.process ? await readPrompt(this.sessions, session.id) : null });
+          if (method === 'POST' && match[2] === 'prompt') return json(response, 200, await answerPrompt(this.sessions, session.id, data.id, data.choice));
           if (method === 'POST' && match[2] === 'read-aloud') {
             const controller = new AbortController(); let complete = false;
             const abort = () => { if (!complete) controller.abort(); };
             response.once('close', abort);
             try {
               const audio = await this.readAloud.synthesize(device.id, data, controller.signal);
-              if (!this.active || !this.state.devices.some(item => item.id === device.id && item.expires > Date.now())) fail('Phone disconnected', 401);
+              if (!this.active || !this.state.devices.some(item => item.id === device.id && this.validDevice(item))) fail('Phone disconnected', 401);
               complete = true; response.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': audio.length, 'Cache-Control': 'no-store' }); response.end(audio); return;
             } finally { response.off('close', abort); }
           }
+          if (method === 'POST' && match[2] === 'mute') { const mutedChats = await this.push.mute(session.id, data.muted); this.broadcast({ type: 'muted', mutedChats }); return json(response, 200, { mutedChats }); }
           if (method === 'POST' && match[2] === 'send') return json(response, 200, await this.submit(device, session.id, data));
           if (method === 'POST' && match[2] === 'resume') return json(response, 200, session.process ? this.list().find(item => item.id === session.id) : await this.sessions.resume(session.id));
           if (method === 'POST' && match[2] === 'close') return json(response, 200, await this.closeChat(session.id));
