@@ -138,8 +138,8 @@ question keeps the working glow beneath the question mark.
 
 Implementation: `requests.mjs`, `claude-request-hook.mjs`, `native-events.mjs`,
 `sessions.mjs`, `SessionLogo.tsx`, `chatActivity.ts` and `session-request.css`.
-Tests: `requests.test.mjs` and `requests-ui.mjs`. Codex permission prompts are not
-detected by this patch; global Codex hooks are not installed automatically.
+Tests: `requests.test.mjs` and `requests-ui.mjs`. Patch 19 adds a Windows
+taskbar indicator for Codex approval menus.
 
 ## 9. Second Claude subscription profile
 
@@ -276,6 +276,21 @@ Each model group shows its available windows, used and remaining percentages
 and reset times. Show providers saves each checkbox in workspace settings.
 Claude 2 starts hidden. A hidden Antigravity panel skips quota requests.
 
+## 19. Windows taskbar status
+
+The Chats and Workspace taskbar buttons show a blue dot while an agent works
+and a green check when a chat has an unread answer. Both marks appear together
+if another answer is ready while work continues. Viewing a chat clears its
+unread mark. The check disappears once all answers have been read.
+
+An orange exclamation mark takes priority when an agent asks a question or
+requests permission. This includes Codex approval menus. After the request
+clears, the badge shows the remaining activity. The service updates the badge
+while the windows are minimized.
+
+The taskbar tests in `desktop/service/test/activity.test.mjs` cover concurrent
+chats, read acknowledgements and opening and dismissing a Codex approval menu.
+
 ## Checks and source-only build limits
 
 Run the checks listed in the README. `desktop:test:patches:ui` includes the
@@ -289,6 +304,6 @@ shared skills. `test:template` checks media closure and skill parity;
 `test:public` checks source-distribution invariants and empty connection/key
 examples. Review staged files before any public commit or release.
 
-A frontend/service build is not a native desktop build. Rust/MSVC build tools
-are required to verify the newly branded native binary. No installer or native
-binary is supplied with this source export.
+The Windows x64 release executable for patch 19 was built from the public
+source with `npm run desktop:build -- --no-bundle`. The desktop service suite,
+the unread-chat UI test and the public-source check passed.

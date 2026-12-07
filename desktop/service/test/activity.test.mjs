@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { mkdtemp, mkdir, writeFile, appendFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +9,7 @@ import { Sessions, terminalReport } from '../sessions.mjs';
 import { createService } from '../server.mjs';
 import { nativeActivity, tailNativeFile } from '../native-events.mjs';
 import { sleep } from '../util.mjs';
+import { publishTaskbarStatus } from '../taskbar-status.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const answer = id => ({ kind: 'turn-completed', id, text: 'The agent finished its turn.', preview: 'Ready to review.' });
@@ -83,6 +85,47 @@ test('unread answers survive new work and restart; stale acknowledgements and du
     restored.nativeEvent(saved, { kind: 'turn-interrupted' });
     assert.equal(saved.activity, 'idle'); assert.equal(saved.unread, false);
   } finally { await restored?.close(); await sessions.close(); }
+});
+
+test('taskbar status keeps unread answers, prioritizes requests and clears after viewing', async () => {
+  const { sessions, item } = await fixture();
+  const coordinator = Object.assign(new EventEmitter(), { state: 'idle' });
+  const statuses = [];
+  publishTaskbarStatus({ sessions, coordinator }, event => statuses.push(event.status));
+  const second = sessions.make({ id: 'chat-b', agent: 'claude', status: 'running' });
+  sessions.items.set(second.id, second);
+  try {
+    sessions.nativeEvent(item, { kind: 'turn-started' });
+    sessions.changed(item); // Unrelated session updates do not replay the badge.
+    sessions.nativeEvent(item, answer('turn-1'));
+    sessions.nativeEvent(second, { kind: 'turn-started' });
+    sessions.nativeEvent(second, { kind: 'request', prompt: 'AskUserQuestion', at: Date.now() });
+    sessions.nativeEvent(second, { kind: 'request', answers: ['question'] });
+    sessions.seen(item.id, item.completionVersion);
+    sessions.nativeEvent(second, { kind: 'turn-interrupted' });
+    assert.deepEqual(statuses, ['idle', 'working', 'unread', 'working-unread', 'attention', 'working-unread', 'working', 'idle']);
+  } finally { await sessions.close(); }
+});
+
+test('taskbar status recognizes a Codex approval menu and clears when the menu closes', async () => {
+  const { sessions, item } = await fixture();
+  const coordinator = Object.assign(new EventEmitter(), { state: 'idle' });
+  const statuses = [];
+  publishTaskbarStatus({ sessions, coordinator }, event => statuses.push(event.status));
+  await sessions.hydrate(item);
+  item.process = {};
+  const render = lines => {
+    item.terminal.write('\x1b[2J\x1b[H' + lines.join('\r\n'));
+    sessions.emit('output', { id: item.id });
+  };
+  try {
+    sessions.nativeEvent(item, { kind: 'turn-started' });
+    render(['Would you like to run the following command?', '  Get-Date', '› 1. Yes, proceed (y)', '  2. No, and tell Codex what to do differently (esc)', 'Press enter to confirm']);
+    await until(() => statuses.at(-1) === 'attention');
+    render(['Select Model', '› 1. Model A', '  2. Model B', 'Press enter to confirm']);
+    await until(() => statuses.at(-1) === 'working');
+    assert.deepEqual(statuses, ['idle', 'working', 'attention', 'working']);
+  } finally { item.process = null; await sessions.close(); }
 });
 
 test('tailing reacts to new native records without replaying history or completing from silence', async () => {

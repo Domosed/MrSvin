@@ -15,6 +15,8 @@ struct ServiceJob(Mutex<Option<OwnedHandle>>);
 #[cfg(windows)]
 mod window_identity;
 #[cfg(windows)]
+mod taskbar_status;
+#[cfg(windows)]
 mod win_key;
 #[cfg(target_os = "macos")]
 mod mac_key;
@@ -253,7 +255,10 @@ fn make_windows(app: &tauri::AppHandle, workspace: &str, chats: &str) -> Result<
     let selected = requested_window(&args);
     for window in [workspace_window, chats_window] {
         #[cfg(windows)]
-        window_identity::set_window(&window)?;
+        {
+            window_identity::set_window(&window)?;
+            taskbar_status::watch(&window);
+        }
         let handle = window.clone();
         window.on_window_event(move |event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -419,6 +424,12 @@ fn main() {
                 for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                     let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
                     match event["type"].as_str().unwrap_or("") {
+                        #[cfg(windows)]
+                        "taskbar-status" => {
+                            if let Some(status) = event["status"].as_str().and_then(taskbar_status::Status::parse) {
+                                taskbar_status::update(&app_handle, status);
+                            }
+                        },
                         #[cfg(any(windows, target_os = "macos"))]
                         "native-settings" => {
                             if let Some(enabled) = event["winKey"].as_bool() {
@@ -484,6 +495,8 @@ fn main() {
                         _ => {}
                     }
                 }
+                #[cfg(windows)]
+                taskbar_status::update(&app_handle, taskbar_status::Status::Idle);
                 if app_handle.get_webview_window("workspace").is_none() {
                     rfd::MessageDialog::new().set_title("MrSvin service did not start").set_description(format!("The local service stopped before opening the windows. See {} for details.", service_log.display())).show();
                     app_handle.exit(1);

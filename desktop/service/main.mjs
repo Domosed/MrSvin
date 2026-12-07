@@ -5,6 +5,7 @@ import { restartDesktopApp } from './restart.mjs';
 import { deleteNativeConversation } from './native-delete.mjs';
 import { saveJson } from './util.mjs';
 import { createInterface } from 'node:readline';
+import { publishTaskbarStatus } from './taskbar-status.mjs';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -18,6 +19,7 @@ const service = await createService({ repo, uiDir, stateDir, native: writeNative
 // the private startup pipe to the desktop shell, never through this file.
 await saveJson(path.join(stateDir, 'runtime.json'), { pid: process.pid, origin: service.origin });
 writeNative({ type: 'ready', ...service.urls });
+if (process.platform === 'win32') publishTaskbarStatus(service, writeNative);
 let exiting = false;
 async function stop() {
   if (exiting) return; exiting = true;

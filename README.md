@@ -1,7 +1,7 @@
 # MrSvin Workspace
 
 A source fork of [Mr. Mak Workspace](https://github.com/witnesstodark/mr-mak-workspace)
-with eighteen application patches, based on Mr. Mak 0.6.6. It keeps the two desktop
+with nineteen application patches, based on Mr. Mak 0.6.6. It keeps the two desktop
 windows, real CLI agent terminals, Workspace reports and optional mobile access
 through Tailscale.
 
@@ -34,6 +34,7 @@ Workspace Yours and Arachne Character Lab.
 - Buttons for the keys of a Codex side thread (`/btw`).
 - Model and reasoning effort choices in New chat.
 - Two simultaneous desktop chats with Split right, independent inputs and a resizable divider.
+- Windows taskbar badges show when an agent is working, has an unread answer or needs your input.
 
 See [PATCHES.md](PATCHES.md) for the behavior, constraints and tests of each patch.
 Upstream 0.6.6 features are retained: the Conversation view, tab groups,

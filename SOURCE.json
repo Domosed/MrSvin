@@ -4,9 +4,9 @@
   "upstreamCommit": "f096373fd0a7d02ce97d18ec5ce68c6bfcb98b54",
   "upstreamVersion": "0.6.6",
   "sourceVersion": "0.6.6",
-  "includedApplicationPatches": 18,
+  "includedApplicationPatches": 19,
   "starterCards": "The four public upstream samples only",
   "privateWorkspaceImported": false,
   "privateRuntimeImported": false,
-  "nativeBuildVerified": false
+  "nativeBuildVerified": true
 }
