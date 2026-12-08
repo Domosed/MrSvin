@@ -74,8 +74,9 @@
 .conversation-chips>span{display:inline-flex;align-items:center;gap:5px;max-width:260px;padding:3px 4px 3px 8px;border:1px solid color-mix(in srgb,var(--text) 12%,transparent);border-radius:12px;background:color-mix(in srgb,var(--text) 2%,transparent);font-size:11px;color:var(--text)}
 .conversation-chips>span>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .conversation-chips button{border:0;background:transparent;color:var(--text-dim);font-size:14px;line-height:1;padding:0 4px}
-.chat-view-toggle{display:flex;padding:2px;border:1px solid color-mix(in srgb,var(--text) 12%,transparent);border-radius:7px;background:color-mix(in srgb,var(--text) 2%,transparent)}
+.chat-view-toggle{display:flex;flex-shrink:0;padding:2px;border:1px solid color-mix(in srgb,var(--text) 12%,transparent);border-radius:7px;background:color-mix(in srgb,var(--text) 2%,transparent)}
 .chat-view-toggle button{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border:0;border-radius:5px;background:transparent;color:var(--text-dim);font-size:10px}
+@container (max-width:390px){.chat-view-toggle button{padding:0 5px}.chat-view-toggle button span{display:none}}
 .chat-view-toggle button[aria-pressed=true]{background:color-mix(in srgb,var(--pink) 9%,transparent);color:var(--pink)}
 .conversation-read-aloud{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:10px;font-size:10px;color:var(--text-dim)}
 .conversation-read-aloud button{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 9px;border:1px solid color-mix(in srgb,var(--text) 12%,transparent);border-radius:7px;background:transparent;color:var(--text);font-size:10px}

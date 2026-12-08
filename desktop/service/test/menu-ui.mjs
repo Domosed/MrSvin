@@ -21,6 +21,8 @@ try {
   browser = await chromium.launch({ headless: true, channel: process.env.MRMAK_TEST_BROWSER || 'msedge' });
   const page = await (await browser.newContext({ viewport: { width: 520, height: 700 } })).newPage(); page.setDefaultTimeout(10000);
   const errors = []; page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/api/usage', route => route.fulfill({ json: {} }));
+  await page.route('**/api/usage/antigravity*', route => route.fulfill({ json: { groups: [], updatedAt: null } }));
   await page.goto(service.urls.chats);
   await page.locator('.xterm-screen').waitFor();
   const menu = page.getByRole('button', { name: 'Menu', exact: true }), actions = page.locator('.chats-header-actions');

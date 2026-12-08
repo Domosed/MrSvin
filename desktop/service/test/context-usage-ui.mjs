@@ -13,7 +13,7 @@ await mkdir(path.join(root, '.cache'), { recursive: true });
 const repo = await mkdtemp(path.join(root, '.cache/context-usage-ui-'));
 await mkdir(path.join(repo, 'workspace')); await mkdir(path.join(repo, '.mrmak'));
 await writeFile(path.join(repo, 'workspace/workspace.json'), '{"entities":[]}');
-await writeFile(path.join(repo, '.mrmak/sessions.json'), JSON.stringify(['codex', 'claude', 'kimi'].map((agent, index) => ({ id: `context-${agent}`, tabOrder: index, name: `${agent} Context`, agent, cwd: repo, open: true, pinned: false, cols: 90, rows: 28, createdAt: '2026-10-23T08:00:00Z', updatedAt: '2026-10-23T08:00:00Z' }))));
+await writeFile(path.join(repo, '.mrmak/sessions.json'), JSON.stringify(['codex', 'claude', 'opencode', 'antigravity', 'kimi', 'shell'].map((agent, index) => ({ id: `context-${agent}`, tabOrder: index, name: `${agent} Context`, agent, cwd: repo, open: true, pinned: false, cols: 90, rows: 28, createdAt: '2026-10-23T08:00:00Z', updatedAt: '2026-10-23T08:00:00Z' }))));
 let service, browser;
 const errors = [];
 try {
@@ -27,11 +27,31 @@ try {
   let connection;
   await page.routeWebSocket('**/events', route => { connection = route; route.connectToServer(); });
   page.on('pageerror', error => errors.push(error.message));
+  const contextReads = [];
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.endsWith('/context')) contextReads.push(new URL(request.url()).pathname);
+  });
+  await page.route('**/api/usage', route => route.fulfill({ json: {} }));
+  await page.route('**/api/usage/antigravity*', route => route.fulfill({ json: { groups: [], updatedAt: null } }));
   await page.goto(service.urls.chats);
   const display = page.getByRole('status', { name: 'Session context usage' });
   const choose = agent => page.locator(`[data-chat-tab="context-${agent}"] [role=tab]`).click();
   await choose('codex');
   await expect(display).toContainText('Unknown');
+  await expect(display).toHaveCount(1);
+  const toolbar = page.locator('.chat-pane > .chat-context');
+  await expect(toolbar.locator('.chat-context-usage + .chat-view-toggle')).toHaveCount(1);
+  await expect(page.locator('.chat-pane > .chat-context-usage')).toHaveCount(0);
+  const assertToolbarFits = async () => {
+    const bounds = await toolbar.boundingBox();
+    const indicator = await display.boundingBox();
+    const toggle = await toolbar.getByRole('group', { name: 'Chat view' }).boundingBox();
+    assert.ok(indicator.x + indicator.width <= toggle.x, 'context stays to the left of the switch');
+    assert.ok(indicator.y >= bounds.y && indicator.y + indicator.height <= bounds.y + bounds.height, 'context stays inside one toolbar row');
+    assert.ok(toggle.x + toggle.width <= bounds.x + bounds.width, 'the switch remains inside the pane');
+    await expect(toolbar.getByRole('button', { name: 'Conversation', exact: true })).toBeVisible();
+    await expect(toolbar.getByRole('button', { name: 'Terminal', exact: true })).toBeVisible();
+  };
   const codex = service.sessions.get('context-codex');
   const report = used => nativeContext({ type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { total_tokens: used }, total_token_usage: { total_tokens: 9000000 }, model_context_window: 200000 } } }, 'codex');
   service.sessions.nativeEvent(codex, report(30000));
@@ -47,7 +67,16 @@ try {
   await page.setViewportSize({ width: 320, height: 760 });
   assert.equal(await display.evaluate(node => node.scrollWidth > node.clientWidth + 1), false, 'estimated label fits a narrow chat');
   await page.setViewportSize({ width: 900, height: 760 });
+  await choose('opencode');
+  service.sessions.nativeEvent(service.sessions.get('context-opencode'), { kind: 'context-usage', usage: { usedTokens: 12345, limitTokens: null, source: 'opencode' } });
+  await expect(display).toContainText('12,345 tokens · limit unknown');
+  await choose('antigravity');
+  service.sessions.nativeEvent(service.sessions.get('context-antigravity'), { kind: 'context-usage', usage: { usedTokens: 50000, limitTokens: 250000, source: 'antigravity' } });
+  await expect(display).toContainText('20% used · 50,000 / 250,000 tokens');
   await choose('kimi'); await expect(display).toContainText('Unavailable');
+  await choose('shell'); await expect(display).toContainText('Unavailable');
+  await expect(toolbar.getByRole('group', { name: 'Chat view' })).toHaveCount(0);
+  await expect(toolbar.getByRole('status', { name: 'Session context usage' })).toHaveCount(1);
   await choose('codex'); await expect(display).toContainText('30,000');
   service.sessions.nativeEvent(codex, nativeContext({ type: 'compacted' }, 'codex'));
   await expect(display).toContainText('Unknown · waiting after compact');
@@ -59,6 +88,7 @@ try {
   for (const width of [320, 500, 900, 1440]) {
     await page.setViewportSize({ width, height: 760 });
     await expect(display).toBeVisible();
+    await assertToolbarFits();
     assert.equal(await display.evaluate(node => node.scrollWidth > node.clientWidth + 1), false, `context fits ${width}px`);
     await expect(display).toContainText('95% used · 190,000 / 200,000 tokens');
     if (width === 900 || width === 320) await page.screenshot({ path: path.join(repo, `context-${width}.png`) });
@@ -67,6 +97,8 @@ try {
   await expect(display).toContainText('190,000', { timeout: 2000 });
   connection.close();
   await expect(display).toContainText('Unknown · disconnected');
+  assert.ok(contextReads.length > 0);
+  assert.ok(contextReads.every(url => url.endsWith('/context-claude/context')), contextReads.join(', '));
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ ok: true, fixture: repo, checks: ['unknown and unsupported', 'live native reports', 'session switching', 'compact and new reset', 'scrollback clear preserves context', 'disconnected hides old values', '320/500/900/1440px', 'no page errors'] }));
 } finally {

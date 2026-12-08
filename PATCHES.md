@@ -10,6 +10,13 @@ previous owner's cards, chat history, account keys or saved settings.
 The Usage button next to New chat opens plan-usage windows, reset times and
 links to the provider's usage page. Both sources use local CLI records.
 
+The Chats header shares the panel's usage data. Each enabled provider with
+an active five-hour limit shows an icon, a ring and the percentage remaining.
+Rings are blue at 80% or above, green from 20% through less than 80%, and red
+below 20%. At 85% weekly usage or above, the header shows the weekly remainder
+with the label **Неделя**. Tooltips show the reset time when available.
+Test: `header-usage-ui.mjs`.
+
 - Claude Code supplies rate limits to `claude-statusline.mjs`, configured in
   the settings file passed to chats at launch. `claude-usage.mjs` reads its
   locally saved summary. A status line configured by the user or project wins.
@@ -112,6 +119,8 @@ history. OpenCode and Kimi dialogs explain that their own stores remain.
 
 `native-delete.mjs` validates a UUID before creating any path. CLI deletion is
 completed before removing the History row, so a failure keeps an entry to retry.
+The Codex fallback deletes each confirmed rewind segment before its original
+rollout. A competing original rollout leaves the transcript files in place.
 Test services receive a stub; only the desktop entry point can delete native data.
 The CLI-history rewrite can race with a concurrent append, so avoid deleting a
 conversation while another process is writing the same history file. Local
@@ -133,13 +142,16 @@ question keeps the working glow beneath the question mark.
   permission mark; navigating a question dialog does not prematurely close it.
 - Codex question calls and matching outputs are read from native session events.
   Background questions remain until the next user message/turn.
+- A Codex approval menu can also supply a transient public permission mark.
+  It is scoped to the current process and native conversation, clears when the
+  menu closes, and preserves native requests such as background questions.
 - A final answer ending in a question mark is treated as a question by punctuation
   and cleared when the answer is seen. This is a heuristic.
 
 Implementation: `requests.mjs`, `claude-request-hook.mjs`, `native-events.mjs`,
 `sessions.mjs`, `SessionLogo.tsx`, `chatActivity.ts` and `session-request.css`.
-Tests: `requests.test.mjs` and `requests-ui.mjs`. Patch 19 adds a Windows
-taskbar indicator for Codex approval menus.
+Tests: `requests.test.mjs`, `requests-ui.mjs` and `activity.test.mjs`. The chat
+selector, waiting sound and Windows taskbar use the same public request state.
 
 ## 9. Second Claude subscription profile
 
@@ -165,9 +177,11 @@ the UI types and pickers. Tests: `claude-profiles.test.mjs` and
 
 ## 10. Context meter
 
-The header of a Claude, Claude 2 or Codex chat shows how full its context window
-is, for example `8 % · 75.9k / 1M`. Its panel lists the usage by category from
-Claude Code's `/context` (deferred tools last) and expandable MCP tool, memory
+Each chat pane shows one context indicator to the left of the Conversation and
+Terminal controls. It uses native reports for Codex,
+Claude, Claude 2, OpenCode and Antigravity and shows the known token count when
+a limit is unavailable. The Claude and Claude 2 indicators open details showing
+usage by category from Claude Code's `/context` (deferred tools last) and expandable MCP tool, memory
 file, skill and agent lists. **Обновить** sends `/context`, a local Claude Code
 command that spends no tokens, and waits for its report.
 
@@ -187,7 +201,8 @@ command that spends no tokens, and waits for its report.
 
 Implementation: `context-usage.mjs`, `claude-statusline.mjs`, the
 `/api/sessions/<id>/context` routes, `ContextMeter.tsx` and `context-meter.css`.
-Tests: `context-usage.test.mjs` and `context-ui.mjs`.
+Tests: `context-usage.test.mjs`, `context-ui.mjs`, `context-usage-ui.mjs`
+and `split-ui.mjs`.
 
 ## 11. Chats follow /clear and never stay busy after local commands
 
@@ -262,6 +277,7 @@ Test: `effort-ui.mjs`.
 ## 16. Launch model selection
 
 New chat remembers the launch model independently for Codex, Claude and Claude 2.
+Clicking outside the dialog keeps it open and preserves its draft.
 
 ## 17. Split right in desktop Chats
 
@@ -274,7 +290,9 @@ Drag the divider or use its arrow keys to resize the panes.
 Usage reads the official Antigravity CLI quota command on agy 1.1.11 or later.
 Each model group shows its available windows, used and remaining percentages
 and reset times. Show providers saves each checkbox in workspace settings.
-Claude 2 starts hidden. A hidden Antigravity panel skips quota requests.
+Claude 2 starts hidden. Disabling Antigravity skips its quota requests. For
+each active window in the header, the Antigravity badge uses the group with
+the least remaining quota and identifies it in the tooltip.
 
 ## 19. Windows taskbar status
 
@@ -290,6 +308,9 @@ while the windows are minimized.
 
 The taskbar tests in `desktop/service/test/activity.test.mjs` cover concurrent
 chats, read acknowledgements and opening and dismissing a Codex approval menu.
+
+The Codex icon uses the monochrome mark from the last page of OpenAI's
+[Codex-maxxing white paper](https://cdn.openai.com/pdf/8a9f00cf-d379-4e20-b06f-dd7ba5196a11/OAI_WhitePaper_Codex-maxxing26.pdf#page=27).
 
 ## Checks and source-only build limits
 

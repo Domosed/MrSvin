@@ -55,19 +55,36 @@ test('deleting a Claude conversation removes its transcript, session folders, pr
   });
 });
 
-test('deleting a Codex conversation also clears its prompts, with or without the CLI command', async () => {
-  for (const runCodex of [async () => { throw new Error('unrecognized subcommand'); }, async () => {}]) {
-    const home = await mkdtemp(path.join(os.tmpdir(), 'mrmak-codex-home-')), folder = path.join(home, 'sessions', '2026', '10', '08');
-    await mkdir(folder, { recursive: true });
-    const rollout = path.join(folder, `rollout-2026-10-08T10-00-00-${id}.jsonl`), kept = { session_id: other, ts: 2, text: 'keep' };
-    await writeFile(rollout, jsonl([{ type: 'session_meta', payload: { id, cwd: home, source: 'cli', originator: 'codex_cli_rs' } }]));
-    await writeFile(path.join(home, 'history.jsonl'), jsonl([{ session_id: id, ts: 1, text: 'my password is hunter2' }, kept]));
-    await withEnv('CODEX_HOME', home, async () => {
-      assert.deepEqual(await deleteNativeConversation({ agent: 'codex', cwd: home, nativeId: id }, { runCodex }), { agent: 'codex', files: 1, prompts: 1 });
-      assert.equal(await exists(rollout), false);
-      assert.equal(await readFile(path.join(home, 'history.jsonl'), 'utf8'), jsonl([kept]));
-    });
-  }
+test('Codex deletion removes every confirmed rewind segment and the matching prompts', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'mrmak-codex-home-'));
+  const folder = path.join(home, 'sessions', '2026', '10', '08');
+  await mkdir(folder, { recursive: true });
+  const primary = `rollout-2026-10-08T10-00-00-${id}.jsonl`;
+  const segment = `rollout-2026-10-08T11-00-00-${id}_${other}.jsonl`;
+  const secondSegment = `rollout-2026-10-08T12-00-00-${id}_${id}.jsonl`;
+  const neighboring = `rollout-2026-10-08T10-00-00-${other}.jsonl`;
+  const deceptive = `rollout-2026-10-08T13-00-00-${id}_${other}.jsonl`;
+  const put = async (name, thread) => writeFile(path.join(folder, name), jsonl([{ type: 'session_meta', payload: { id: thread, cwd: home, source: 'cli' } }]));
+  for (const name of [primary, segment, secondSegment]) await put(name, id);
+  for (const name of [neighboring, deceptive]) await put(name, other);
+  const kept = { session_id: other, ts: 2, text: 'keep' };
+  await writeFile(path.join(home, 'history.jsonl'), jsonl([{ session_id: id, ts: 1, text: 'remove' }, kept]));
+  const runCodex = async thread => {
+    assert.equal(thread, id);
+    throw new Error('unrecognized subcommand');
+  };
+  await withEnv('CODEX_HOME', home, async () => {
+    const target = { agent: 'codex', cwd: home, nativeId: id };
+    assert.deepEqual(await deleteNativeConversation(target, { runCodex }), { agent: 'codex', files: 3, prompts: 1 });
+    for (const name of [primary, segment, secondSegment]) assert.equal(await exists(path.join(folder, name)), false, name);
+    for (const name of [neighboring, deceptive]) assert.equal(await exists(path.join(folder, name)), true, name);
+    assert.equal(await readFile(path.join(home, 'history.jsonl'), 'utf8'), jsonl([kept]));
+
+    const anotherPrimary = `rollout-2026-10-08T09-00-00-${id}.jsonl`;
+    for (const name of [primary, anotherPrimary, segment]) await put(name, id);
+    assert.deepEqual(await deleteNativeConversation(target, { runCodex }), { agent: 'codex', files: 0, prompts: 0 });
+    for (const name of [primary, anotherPrimary, segment]) assert.equal(await exists(path.join(folder, name)), true, name);
+  });
 });
 
 test('an ID that is not a session UUID never reaches the file system', async () => {

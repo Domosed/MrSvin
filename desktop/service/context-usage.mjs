@@ -106,10 +106,11 @@ export class ContextUsage {
     return value;
   }
 
-  async read(session) {
+  async read({ id, agent, cwd, nativeId, process, activity, waitingFor }) {
+    const session = { id, agent, cwd, nativeId, process, activity, waitingFor };
     if (!isClaude(session.agent) && session.agent !== 'codex') return { supported: false, total: null, breakdown: null, refreshable: false };
     const claude = isClaude(session.agent);
-    const refreshable = claude && !!session.process && session.activity === 'idle';
+    const refreshable = claude && !!session.process && session.activity === 'idle' && !session.waitingFor;
     if (!session.nativeId) return { supported: true, total: null, breakdown: null, refreshable };
     const { breakdown, estimate } = await this.transcript(session).catch(() => ({ breakdown: null, estimate: null }));
     if (!claude) return { supported: true, total: estimate && { used: estimate.used, window: estimate.window, percent: percentOf(estimate.used, estimate.window), source: 'codex', at: estimate.at }, breakdown: null, refreshable: false };
@@ -126,13 +127,17 @@ export class ContextUsage {
   }
 
   // /context is a local Claude Code command: it costs no tokens and records its report in the transcript.
-  async refresh(id) {
+  async refresh(id, expectedNativeId) {
     const session = this.sessions.get(id);
     if (!isClaude(session.agent)) throw new Error('Разбивку по категориям показывает только Claude Code.');
-    if (!session.process) throw new Error('Чат остановлен. Переподключите его, чтобы обновить контекст.');
+    const { process, nativeId } = session;
+    if (expectedNativeId !== undefined && expectedNativeId !== (nativeId ?? null)) throw conflict('Чат сменил разговор. Откройте контекст заново.');
+    if (!process) throw new Error('Чат остановлен. Переподключите его, чтобы обновить контекст.');
     if (session.activity !== 'idle') throw conflict('Дождитесь, пока агент закончит ход.');
     const { screen } = await this.sessions.read(id, 80);
-    if (terminalPrompt(screen)) throw conflict('Сначала ответьте на вопрос в чате.');
+    if (this.sessions.get(id) !== session || session.process !== process || session.nativeId !== nativeId) throw conflict('Чат изменился. Откройте контекст заново.');
+    if (session.activity !== 'idle') throw conflict('Дождитесь, пока агент закончит ход.');
+    if (session.waitingFor || terminalPrompt(screen)) throw conflict('Сначала ответьте на вопрос в чате.');
     if (!emptyClaudeInput(screen)) throw conflict('В поле ввода чата есть текст. Отправьте или очистите его, затем обновите.');
     this.sessions.input(id, '/context', { coordinator: true, submit: true });
     return { requested: true, at: new Date().toISOString() };

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, mkdir, writeFile, appendFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, appendFile, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
@@ -107,11 +107,13 @@ test('taskbar status keeps unread answers, prioritizes requests and clears after
   } finally { await sessions.close(); }
 });
 
-test('taskbar status recognizes a Codex approval menu and clears when the menu closes', async () => {
+test('a Codex approval menu reaches public session events and taskbar, and clears when dismissed', async () => {
   const { sessions, item } = await fixture();
   const coordinator = Object.assign(new EventEmitter(), { state: 'idle' });
   const statuses = [];
   publishTaskbarStatus({ sessions, coordinator }, event => statuses.push(event.status));
+  const states = [];
+  sessions.on('session', session => states.push(session.waitingFor));
   await sessions.hydrate(item);
   item.process = {};
   const render = lines => {
@@ -122,9 +124,60 @@ test('taskbar status recognizes a Codex approval menu and clears when the menu c
     sessions.nativeEvent(item, { kind: 'turn-started' });
     render(['Would you like to run the following command?', '  Get-Date', '› 1. Yes, proceed (y)', '  2. No, and tell Codex what to do differently (esc)', 'Press enter to confirm']);
     await until(() => statuses.at(-1) === 'attention');
+    assert.equal(states.at(-1), 'permission');
+    assert.equal(sessions.list()[0].waitingFor, 'permission');
+    assert.equal(item.waitingFor, null);
     render(['Select Model', '› 1. Model A', '  2. Model B', 'Press enter to confirm']);
     await until(() => statuses.at(-1) === 'working');
     assert.deepEqual(statuses, ['idle', 'working', 'attention', 'working']);
+    assert.equal(states.at(-1), null);
+  } finally { item.process = null; await sessions.close(); }
+});
+
+test('screen approval follows its process and native ID, ignoring superseded reads and native questions', async () => {
+  const { sessions, item } = await fixture();
+  const menu = ['Would you like to run the following command?', '› 1. Yes, proceed (y)', '  2. No (esc)', 'Press enter to confirm'].join('\n');
+  const publicWaiting = () => sessions.list()[0].waitingFor;
+  const output = () => sessions.emit('output', { id: item.id });
+  item.process = {};
+  item.nativeId = 'original';
+  let completeRead;
+  try {
+    sessions.read = () => new Promise(resolve => { completeRead = resolve; });
+    output();
+    await until(() => completeRead);
+    sessions.read = async () => ({ screen: 'Ready' });
+    output();
+    completeRead({ screen: menu });
+    await sleep(160);
+    assert.equal(publicWaiting(), null);
+
+    sessions.read = async () => ({ screen: menu });
+    output();
+    await until(() => publicWaiting() === 'permission');
+    await sessions.persist();
+    const [persisted] = JSON.parse(await readFile(path.join(sessions.stateDir, 'sessions.json'), 'utf8'));
+    assert.equal(persisted.waitingFor, null);
+
+    sessions.nativeEvent(item, { kind: 'request', calls: [{ id: 'question', waiting: 'question' }] });
+    assert.equal(publicWaiting(), 'question');
+    sessions.read = async () => ({ screen: 'Ready' });
+    output();
+    await until(() => !item.codexApproval);
+    assert.equal(publicWaiting(), 'question');
+    sessions.nativeEvent(item, { kind: 'request', answers: ['question'] });
+
+    sessions.read = async () => ({ screen: menu });
+    output();
+    await until(() => publicWaiting() === 'permission');
+    item.nativeId = 'next-conversation';
+    sessions.changed(item);
+    assert.equal(publicWaiting(), null);
+    output();
+    await until(() => publicWaiting() === 'permission');
+    item.process = {};
+    sessions.changed(item);
+    assert.equal(publicWaiting(), null);
   } finally { item.process = null; await sessions.close(); }
 });
 

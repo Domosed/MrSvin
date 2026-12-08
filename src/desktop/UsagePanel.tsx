@@ -1,15 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, openWebLink, reportError } from './client'
+import { useState } from 'react'
+import { openWebLink } from './client'
 import { Icon } from './Icons'
-import type { AgentInfo, ClaudeUsage, Settings, Usage, UsageLimit } from './types'
-import { supportsUsage } from './types'
+import type { Usage, UsageLimit } from './types'
+import type { useUsage } from './usageData'
 import './usage.css'
-
-interface AntigravityQuota {
-  groups: { name: string; buckets: (UsageLimit & { label: string })[] }[]
-  updatedAt: string | null
-  message?: string | null
-}
 
 function resets(limit: UsageLimit, agent: string, now: number) {
   if (agent === 'Antigravity') {
@@ -49,46 +43,14 @@ function Provider({ name, color, usage, weekly, empty, site, url, now, remaining
   </div>
 }
 
-export default function UsagePanel({ agents, visibility, onClose }: { agents: AgentInfo[]; visibility: Settings['usageVisibility']; onClose: () => void }) {
-  const [usage, setUsage] = useState<{ claude: ClaudeUsage; claude2: ClaudeUsage; codex: Usage } | null>(null)
-  const [quota, setQuota] = useState<AntigravityQuota | null>(null)
-  const [pending, setPending] = useState<NonNullable<Settings['usageVisibility']>>({})
-  const providers = agents.filter(agent => supportsUsage(agent.id) && agent.available)
-  const visible = (id: AgentInfo['id']) => pending[id] ?? visibility?.[id] ?? (id !== 'claude2')
-  async function toggle(id: AgentInfo['id'], checked: boolean) {
-    setPending(previous => ({ ...previous, [id]: checked }))
-    try { await api('/settings', { usageVisibility: { [id]: checked } }) }
-    catch (error) { reportError(error) }
-    finally { setPending(previous => { const next = { ...previous }; delete next[id]; return next }) }
-  }
-  const shown = providers.filter(agent => visible(agent.id))
-  const antigravity = shown.find(agent => agent.id === 'antigravity')
-  const showQuota = Boolean(antigravity)
-  const [error, setError] = useState('')
-  const [now, setNow] = useState(0)
-  const generation = useRef(0)
-  const invalidate = useCallback(() => { generation.current++ }, [])
-  const refresh = useCallback(async (force = false) => {
-    const request = ++generation.current
-    if (showQuota) {
-      void api<AntigravityQuota>(`/usage/antigravity${force ? '?refresh=1' : ''}`).then(result => {
-        if (request === generation.current) { setQuota(result); setNow(Date.now()) }
-      }).catch(() => {
-        if (request === generation.current) setQuota({ groups: [], updatedAt: null, message: 'Could not load Antigravity limits. Refresh to try again.' })
-      })
-    }
-    try { const result = await api<{ claude: ClaudeUsage; claude2: ClaudeUsage; codex: Usage }>('/usage'); if (request === generation.current) { setUsage(result); setNow(Date.now()); setError('') } }
-    catch (error) { if (request === generation.current) setError(error instanceof Error ? error.message : String(error)) }
-  }, [showQuota])
-  useEffect(() => {
-    void Promise.resolve().then(() => refresh()); const onFocus = () => { void refresh() }; window.addEventListener('focus', onFocus)
-    const timer = window.setInterval(onFocus, 30000)
-    return () => { invalidate(); window.removeEventListener('focus', onFocus); clearInterval(timer) }
-  }, [refresh, invalidate])
+export default function UsagePanel({ data, onClose }: { data: ReturnType<typeof useUsage>; onClose: () => void }) {
+  const { usage, quota, error, quotaError, providers, shown, antigravity, visible, pending, toggle, refresh, checkedAt } = data
+  const [openedAt] = useState(Date.now)
+  const now = Math.max(openedAt, checkedAt)
   const claudes = shown.filter(item => ['claude', 'claude2'].includes(item.id)), codex = shown.find(item => item.id === 'codex')
   return <section className="usage-panel" aria-label="Usage">
     <header><span><Icon name="gauge" size={16} /><strong>Usage</strong></span><div>
-      <button className="desk-icon" onClick={() => void refresh(true)} title="Refresh usage" aria-label="Refresh usage"><Icon name="refresh" size={14} /></button>
+      <button className="desk-icon" onClick={() => refresh(true)} title="Refresh usage" aria-label="Refresh usage"><Icon name="refresh" size={14} /></button>
       <button className="desk-icon" onClick={onClose} aria-label="Close usage"><Icon name="close" size={16} /></button>
     </div></header>
     <details className="usage-filters">
@@ -107,7 +69,7 @@ export default function UsagePanel({ agents, visibility, onClose }: { agents: Ag
       {quota?.groups.length ? quota.groups.map(group => <div key={group.name} role="group" aria-label={group.name}>
         <h4>{group.name}</h4>
         {group.buckets.map(bucket => <Meter key={bucket.label} label={bucket.label} limit={bucket} agent="Antigravity" now={now} remaining />)}
-      </div>) : <p className="usage-empty" role="status">{quota?.message || 'Reading Antigravity limits…'}</p>}
+      </div>) : <p className="usage-empty" role="status">{quota?.message || (quotaError ? 'Could not load Antigravity limits. Refresh to try again.' : 'Reading Antigravity limits…')}</p>}
     </div>}
   </section>
 }

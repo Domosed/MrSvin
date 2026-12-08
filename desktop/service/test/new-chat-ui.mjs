@@ -21,6 +21,13 @@ const service = await createService({ repo, uiDir: path.join(root, 'dist'), mcpO
 const session = service.sessions.make({ id: 'long', name: 'Long chat', agent: 'claude', cwd: repo, status: 'running', open: true, pinned: false, hasConversation: true, tabOrder: 0, createdAt: new Date().toISOString(), cols: 90, rows: 30 });
 service.sessions.items.set(session.id, session); await service.sessions.hydrate(session);
 session.process = { write() {}, resize() {}, kill() {} };
+const launches = [];
+service.sessions.launch = item => {
+  launches.push({ agent: item.agent, name: item.name });
+  item.status = 'running';
+  item.process = { write() {}, resize() {}, kill() {} };
+  service.sessions.changed(item);
+};
 const usage = usedTokens => service.sessions.nativeEvent(session, { kind: 'context-usage', usage: { usedTokens, limitTokens: 200000, source: 'claude', updatedAt: new Date().toISOString(), reason: null } });
 let browser;
 try {
@@ -29,6 +36,8 @@ try {
   page.setDefaultTimeout(6000);
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(() => { localStorage.setItem('mrmak.chatView.default', 'conversation'); localStorage.setItem('mrmak.selectedChat', 'long'); });
+  await page.route('**/api/usage', route => route.fulfill({ json: {} }));
+  await page.route('**/api/usage/antigravity*', route => route.fulfill({ json: { groups: [], updatedAt: null } }));
   await page.goto(service.urls.chats);
   await page.locator('.desk-conversation').waitFor();
   const offer = page.locator('.handoff-offer');
@@ -66,6 +75,12 @@ try {
   await dialog.waitFor();
   assert.equal(await dialog.locator('.desk-eyebrow').count(), 0);
   assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Chat name, in English');
+  const nameInput = dialog.getByRole('textbox', { name: 'Chat name, in English' });
+  await nameInput.fill('Keep this draft');
+  assert.equal(await page.evaluate(() => document.elementFromPoint(10, 10)?.matches('.desk-scrim:has(.new-chat-dialog)')), true, 'the test clicks the outer backdrop');
+  await page.mouse.click(10, 10);
+  assert.equal(await dialog.isVisible(), true);
+  assert.equal(await nameInput.inputValue(), 'Keep this draft');
   const trigger = dialog.locator('.agent-select');
   await page.screenshot({ path: path.join(repo, 'new-chat-folded.png') });
   const before = await trigger.getAttribute('aria-label');
@@ -105,10 +120,23 @@ try {
     await page.screenshot({ path: path.join(repo, `new-chat-${theme}.png`) });
     await page.keyboard.press('Escape');
   }
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await dialog.waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: 'New chat', exact: true }).click();
+  await dialog.waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: 'New chat', exact: true }).click();
+  await nameInput.fill('New desktop chat');
+  await page.mouse.click(10, 10);
+  await dialog.getByRole('button', { name: 'Open chat', exact: true }).click();
+  await dialog.waitFor({ state: 'detached' });
+  await page.getByRole('tab', { name: /New desktop chat/ }).waitFor();
+  assert.deepEqual(launches, [{ agent: 'codex', name: 'New desktop chat' }]);
   assert.deepEqual(errors, []);
-  console.log(`New chat UI passed: context-based fresh-chat offer, day-long Later kept by the service, Not for this chat, name-first dialog, agent dropdown by mouse and keyboard, folded More options. Screenshots: ${repo}`);
+  console.log(`New chat UI passed: context-based fresh-chat offer, day-long Later kept by the service, Not for this chat, name-first dialog, agent dropdown by mouse and keyboard, folded More options, backdrop keeps the draft, explicit close and normal creation. Screenshots: ${repo}`);
 } finally {
   await browser?.close();
-  session.process = null;
+  for (const item of service.sessions.items.values()) item.process = null;
   await service.close();
 }

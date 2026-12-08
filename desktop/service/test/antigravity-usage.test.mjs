@@ -15,8 +15,8 @@ test('native usage keeps grouped windows, including fully exhausted buckets, and
   } });
   const [first, second] = await Promise.all([quota.read(), quota.read(true)]);
   assert.deepEqual(first.groups, [{ name: 'Gemini', buckets: [
-    { label: '5-hour limit', usedPercentage: 100, resetsAt: Date.parse('2026-12-01') / 1000, reset: false },
-    { label: 'Weekly limit', usedPercentage: 0, resetsAt: null, reset: false },
+    { label: '5-hour limit', window: '5h', usedPercentage: 100, resetsAt: Date.parse('2026-12-01') / 1000, reset: false },
+    { label: 'Weekly limit', window: 'weekly', usedPercentage: 0, resetsAt: null, reset: false },
   ] }]);
   assert.deepEqual(first, second);
   assert.deepEqual(await quota.read(), first);

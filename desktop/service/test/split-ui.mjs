@@ -41,6 +41,8 @@ try {
   });
   const page = await context.newPage(); page.setDefaultTimeout(12000);
   page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/api/usage', route => route.fulfill({ json: {} }));
+  await page.route('**/api/usage/antigravity*', route => route.fulfill({ json: { groups: [], updatedAt: null } }));
   await page.goto(service.urls.chats);
   const pane = id => page.locator(`[data-chat-pane="${id}"]`);
   const tab = id => page.locator(`[data-chat-tab="${id}"] [role=tab]`);
@@ -87,6 +89,14 @@ try {
   await tab(ids[1]).click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Split right' }).click();
   await sides(ids[0], ids[1]);
+  for (const [index, id] of ids.slice(0, 2).entries()) {
+    const usage = { usedTokens: (index + 1) * 10000, limitTokens: 100000, source: 'codex' };
+    service.sessions.nativeEvent(service.sessions.get(id), { kind: 'context-usage', usage });
+    const display = pane(id).getByRole('status', { name: 'Session context usage' });
+    await expect(display).toHaveCount(1);
+    await expect(display).toContainText(index === 0 ? '10% used' : '20% used');
+  }
+  await page.screenshot({ path: path.join(repo, 'split-context.png'), animations: 'disabled' });
   await emit(ids[0], 'LEFT STREAM'); await emit(ids[1], 'RIGHT STREAM');
   await expect(screen(ids[0])).toContainText('LEFT STREAM'); await expect(screen(ids[1])).toContainText('RIGHT STREAM');
   await expect(screen(ids[0])).not.toContainText('RIGHT STREAM');
@@ -162,10 +172,17 @@ try {
   assert.ok(modelBounds.x >= paneBounds.x && modelBounds.x + modelBounds.width <= paneBounds.x + paneBounds.width, 'The footer model menu stays inside the narrow pane');
   await modelMenu.getByRole('button', { name: /open .* picker/i }).hover();
   await page.keyboard.press('Escape');
-  await pane(ids[1]).getByRole('button', { name: /^Контекст:/ }).click();
-  const contextPanel = await pane(ids[1]).locator('.context-panel').boundingBox(), rightPane = await pane(ids[1]).boundingBox();
-  assert.ok(contextPanel.x >= rightPane.x && contextPanel.x + contextPanel.width <= rightPane.x + rightPane.width);
-  await pane(ids[1]).getByRole('button', { name: 'Закрыть контекст', exact: true }).click();
+  for (const id of ids.slice(0, 2)) {
+    const display = pane(id).getByRole('status', { name: 'Session context usage' });
+    await expect(display).toHaveCount(1);
+    const toolbar = pane(id).locator(':scope > .chat-context');
+    await expect(toolbar.locator('.chat-context-usage + .chat-view-toggle')).toHaveCount(1);
+    await expect(toolbar.getByRole('button', { name: 'Conversation', exact: true })).toBeVisible();
+    await expect(toolbar.getByRole('button', { name: 'Terminal', exact: true })).toBeVisible();
+    const [contextBounds, toggleBounds, toolbarBounds] = await Promise.all([display.boundingBox(), toolbar.locator('.chat-view-toggle').boundingBox(), toolbar.boundingBox()]);
+    assert.ok(contextBounds.x + contextBounds.width <= toggleBounds.x && toggleBounds.x + toggleBounds.width <= toolbarBounds.x + toolbarBounds.width);
+    assert.equal(await display.evaluate(node => node.scrollWidth <= node.clientWidth), true, 'the context indicator fits each narrow pane');
+  }
   await divider.dblclick();
   await page.screenshot({ path: path.join(repo, 'split-narrow.png') });
   await pane(ids[1]).getByRole('button', { name: 'Закрыть разделение', exact: true }).click();

@@ -16,7 +16,8 @@ Workspace Yours and Arachne Character Lab.
 
 ## What the patches add
 
-- Usage meters for Claude, Codex and Antigravity. Choose which providers to show and see the remaining quota per Antigravity model group.
+- The Chats header shows remaining five-hour quota for enabled providers and
+  weekly quota from 85% used. The Usage panel includes Antigravity quota by model group.
 - One desktop notification when a heavily used limit resets.
 - Ctrl+click web links in the desktop app to open an alternate browser.
 - The Mr. Свин interface identity.
@@ -26,8 +27,9 @@ Workspace Yours and Arachne Character Lab.
 - Yellow question/permission marks while an agent needs the owner's input.
 - A second Claude subscription profile, **Claude 2**, with its own login, usage
   meters, History and native transcripts.
-- A context meter in each Claude and Codex chat header, with Claude Code's
-  `/context` breakdown by category and a refresh button.
+- A context meter beside the Conversation and Terminal controls for Codex, Claude,
+  Claude 2, OpenCode and Antigravity. Claude Code also offers a category breakdown
+  and a refresh button.
 - Claude chats that follow `/clear`, and no busy look after local commands.
 - Folder buttons that show mentioned files in Explorer, in answers and the terminal.
 - Quiet tones when a chat finishes or waits for an answer.

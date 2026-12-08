@@ -51,6 +51,8 @@ try {
   });
   const page = await context.newPage();
   page.setDefaultTimeout(12000); page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/api/usage', route => route.fulfill({ json: {} }));
+  await page.route('**/api/usage/antigravity*', route => route.fulfill({ json: { groups: [], updatedAt: null } }));
   await page.goto(service.urls.chats);
 
   // Answers get a folder button at each existing file or folder; the user's message and code blocks do not.
@@ -124,6 +126,15 @@ try {
   service.sessions.nativeEvent(session, { kind: 'request', prompt: 'AskUserQuestion', at: Date.now() });
   await expect.poll(() => page.evaluate(() => window.__tones.length)).toBe(8);
   assert.deepEqual((await tones()).filter((_, index) => index % 2 === 0), [784, 1046.5, 784, 1046.5]);
+  service.sessions.nativeEvent(session, { kind: 'turn-interrupted' });
+  await new Promise(resolve => setTimeout(resolve, 1600));
+  output('\x1b[2J\x1b[HWould you like to run this command?\r\n› 1. Yes, proceed (y)\r\n  2. No (esc)\r\nPress enter to confirm');
+  const tab = page.locator('[data-chat-tab="paths"]').getByRole('tab');
+  await expect(tab).toHaveAccessibleName(/Waiting for your permission/);
+  await expect.poll(() => page.evaluate(() => window.__tones.length)).toBe(8);
+  assert.deepEqual((await tones()).filter((_, index) => index % 2 === 0), [784, 1046.5, 784, 1046.5]);
+  output('\x1b[2J\x1b[HReady');
+  await expect(tab).not.toHaveAccessibleName(/Waiting for your permission/);
   // Turned off in Settings, nothing plays.
   await (await fetch(service.origin + '/api/settings', { method: 'POST', headers: { Authorization: `Bearer ${service.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ chatSound: false }) })).json();
   await new Promise(resolve => setTimeout(resolve, 1600));
@@ -134,5 +145,6 @@ try {
   console.log('Reveal and sound UI passed: folder buttons for existing paths in answers only, Explorer selection, terminal path links, finished and waiting tones, sound off.');
 } finally {
   await browser?.close();
+  if (service) for (const item of service.sessions.items.values()) item.process = null;
   await service?.close();
 }

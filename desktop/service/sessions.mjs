@@ -18,7 +18,7 @@ import { projectKey } from './recent-projects.mjs';
 import { rememberedChoice } from './chat-models.mjs';
 import { statusSettings } from './claude-status.mjs';
 import { ptyOptions } from './platform.mjs';
-import { composerText, terminalPrompt } from './terminal-prompt.mjs';
+import { codexApproval, composerText, terminalPrompt } from './terminal-prompt.mjs';
 import { opencodeVersion, opencodeEnvironment, opencodeStatePath, readOpencodeState, watchOpencode } from './opencode.mjs';
 import { antigravityTranscript, prepareAntigravityLog, readAntigravityConversation, validAntigravityId, watchAntigravity, watchAntigravityContext } from './antigravity.mjs';
 import { unknownContext } from './native-context.mjs';
@@ -33,7 +33,10 @@ async function workingFolder(value) {
 }
 const publicSession = session => {
   const { id, name, agent, cwd, bypass, effort, model, status, createdAt, lastOutputAt, lastInputAt, exitCode, nativeId, attention, activity, waitingFor, unread, completionVersion, lastCompletedId, cols, rows, open, pinned, tabOrder, tabColor, group, updatedAt, preview, hasConversation, restoreError, handoffSnooze } = session;
-  return { id, name, agent, cwd, bypass, effort, model, status, createdAt, lastOutputAt, lastInputAt, exitCode, nativeId, attention, activity, waitingFor, unread, completionVersion, lastCompletedId, cols, rows, open, pinned, tabOrder, tabColor, group, updatedAt, preview, hasConversation, restoreError, handoffSnooze: handoffSnooze || null, contextUsage: session.contextUsage };
+  const approval = session.codexApproval;
+  const screenPermission = status === 'running' && session.process
+    && approval?.process === session.process && approval.nativeId === nativeId;
+  return { id, name, agent, cwd, bypass, effort, model, status, createdAt, lastOutputAt, lastInputAt, exitCode, nativeId, attention, activity, waitingFor: waitingFor ?? (screenPermission ? 'permission' : null), unread, completionVersion, lastCompletedId, cols, rows, open, pinned, tabOrder, tabColor, group, updatedAt, preview, hasConversation, restoreError, handoffSnooze: handoffSnooze || null, contextUsage: session.contextUsage };
 };
 
 // Grouped tabs sit together at the position of their earliest open member; a tab
@@ -66,6 +69,7 @@ export class Sessions extends EventEmitter {
     this.saveChain = Promise.resolve();
     this.dirty = false;
     this.closed = false;
+    this.on('output', ({ id }) => this.checkCodexApproval(this.items.get(id)));
   }
 
   async init() {
@@ -121,6 +125,8 @@ export class Sessions extends EventEmitter {
     return session;
   }
   changed(session) {
+    const permission = session.codexApproval;
+    if (permission && (session.status !== 'running' || session.process !== permission.process || session.nativeId !== permission.nativeId)) session.codexApproval = null;
     this.dirty = true;
     this.emit('session', publicSession(session));
   }
@@ -445,6 +451,25 @@ export class Sessions extends EventEmitter {
     await new Promise(resolve => session.terminal.write('', resolve));
     this.flushOutput(session);
     return { session: publicSession(session), sequence: session.sequence, data: session.serializer.serialize({ scrollback: 1500 }) };
+  }
+
+  checkCodexApproval(session) {
+    if (session?.agent !== 'codex' || session.status !== 'running' || !session.process) return;
+    const { id, process, nativeId } = session;
+    const current = () => !this.closed && this.items.get(id) === session && session.status === 'running'
+      && session.process === process && session.nativeId === nativeId && session.approvalTimer === timer;
+    clearTimeout(session.approvalTimer);
+    const timer = setTimeout(async () => {
+      if (!current()) return;
+      const result = await this.read(id, 60).catch(() => null);
+      if (!result || !current()) return;
+      const permission = codexApproval(result.screen);
+      const previous = session.codexApproval;
+      if (permission ? previous?.process === process && previous.nativeId === nativeId : !previous) return;
+      session.codexApproval = permission ? { process, nativeId } : null;
+      this.changed(session);
+    }, 120).unref();
+    session.approvalTimer = timer;
   }
 
   async read(id, lines = 70) {
@@ -814,7 +839,10 @@ export class Sessions extends EventEmitter {
   async persist() {
     this.saveChain = this.saveChain.catch(() => {}).then(async () => {
       this.dirty = false;
-      const list = this.list().map(item => ({ ...item, projectGroup: this.items.get(item.id).projectGroup || undefined }));
+      const list = this.list().map(item => {
+        const session = this.items.get(item.id);
+        return { ...item, waitingFor: session.waitingFor, projectGroup: session.projectGroup || undefined };
+      });
       await saveJson(path.join(this.stateDir, 'sessions.json'), list);
       // A second durable copy, written after the main file, for recovery.
       const text = JSON.stringify(list);

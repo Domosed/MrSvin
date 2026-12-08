@@ -15,10 +15,11 @@ function quotaGroups(reply) {
     for (const bucket of group.buckets) {
       const left = bucket?.remaining_fraction;
       if (!Number.isFinite(left) || left < 0 || left > 1) continue;
-      const label = { '5h': '5-hour limit', weekly: 'Weekly limit' }[bucket.window] || bucket.name;
+      const window = ['5h', 'weekly'].includes(bucket.window) ? bucket.window : null;
+      const label = { '5h': '5-hour limit', weekly: 'Weekly limit' }[window] || bucket.name;
       if (typeof label !== 'string' || !label.trim()) continue;
       const reset = Date.parse(bucket.reset_time);
-      buckets.push({ label, usedPercentage: (1 - left) * 100, resetsAt: Number.isFinite(reset) ? reset / 1000 : null, reset: false });
+      buckets.push({ label, ...(window && { window }), usedPercentage: (1 - left) * 100, resetsAt: Number.isFinite(reset) ? reset / 1000 : null, reset: false });
     }
     if (buckets.length) groups.push({ name: group.name, buckets });
   }

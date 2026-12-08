@@ -257,3 +257,10 @@ export async function chooseOption(press, prompt, choice) {
   await keyDelay(60);
   press('\r');
 }
+
+export function codexApproval(screen) {
+  const prompt = terminalPrompt(screen);
+  return prompt?.kind === 'single'
+    && prompt.options.some(option => /^Yes, (?:proceed|just this once|grant (?:these permissions|for this turn))\b/.test(option))
+    && prompt.options.some(option => /^No\b/.test(option));
+}

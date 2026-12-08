@@ -429,8 +429,14 @@ export async function createService({ repo, uiDir, stateDir, token = secret(), n
           }
           if (method === 'GET' && action === 'models') return json(response, 200, await modelOptions(sessions.get(id), stateDir));
           if (method === 'POST' && action === 'model') return json(response, 200, await applyChoice(sessions, stateDir, id, { model: data.model ?? undefined, effort: data.effort ?? undefined }));
-          if (method === 'GET' && action === 'context') return json(response, 200, await contextUsage.read(sessions.get(id)));
-          if (method === 'POST' && action === 'context') return json(response, 200, await contextUsage.refresh(id));
+          if (method === 'GET' && action === 'context') {
+            const session = sessions.get(id);
+            if (url.searchParams.has('nativeId') && url.searchParams.get('nativeId') !== (session.nativeId ?? '')) {
+              return json(response, 409, { error: 'Chat conversation changed' });
+            }
+            return json(response, 200, await contextUsage.read(session));
+          }
+          if (method === 'POST' && action === 'context') return json(response, 200, await contextUsage.refresh(id, data.nativeId));
           if (method === 'POST' && action === 'handoff') return json(response, 200, handoffs.start(id));
           if (method === 'POST' && action === 'prompt') return json(response, 200, await answerPrompt(sessions, id, data.id, data.choice));
           if (method === 'POST' && action === 'rewind') return json(response, 200, await rewindToMessage(sessions, transcripts, id, String(data.messageId || '')));

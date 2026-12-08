@@ -1,3 +1,4 @@
+import codexMark from './codex-mark.png'
 import type { CSSProperties } from 'react'
 import type { AgentId } from './types'
 import { isClaude } from './types'
@@ -7,7 +8,9 @@ export function AgentLogo({ agent, size = 18 }: { agent: AgentId; size?: number 
   if (agent === 'antigravity') return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="agent-logo"><path d="m4 19 8-15 8 15M8 13h8" /><path d="M3 21c5-4 13-4 18 0" opacity=".6" /></svg>
   if (agent === 'opencode') return <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className="agent-logo"><path fillRule="evenodd" d="M4 2h16v20H4V2Zm4 4v14h8V6H8Z" /><path d="M8 6h8v8H8z" opacity=".3" /></svg>
   if (isClaude(agent)) return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={agent === 'claude2' ? '#68a8f5' : 'currentColor'} strokeWidth="2" aria-hidden="true" className="agent-logo">{Array.from({ length: 12 }, (_, index) => <path key={index} d={`M12 ${index % 2 ? 3 : 1.8}V9`} transform={`rotate(${index * 30} 12 12)`} />)}</svg>
-  if (agent === 'codex') return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinejoin="round" aria-hidden="true" className="agent-logo">{Array.from({ length: 6 }, (_, index) => <path key={index} d="M12 3.5c-3.7-2-7.7 1-6.5 5L12 12l5.5-3.2V5.9L12 3.5Z" transform={`rotate(${index * 60} 12 12)`} />)}</svg>
+  // The unscaled monochrome mark is extracted from OpenAI's Codex-maxxing white paper, p. 27.
+  // https://cdn.openai.com/pdf/8a9f00cf-d379-4e20-b06f-dd7ba5196a11/OAI_WhitePaper_Codex-maxxing26.pdf#page=27
+  if (agent === 'codex') return <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className="agent-logo" style={{ mask: `url("${codexMark}") center / contain no-repeat` }}><rect width="24" height="24" /></svg>
   if (agent === 'kimi') return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" aria-hidden="true" className="agent-logo"><rect x="2" y="2" width="20" height="20" rx="6" fill="currentColor" fillOpacity=".12" strokeWidth="1" /><path d="M8 6v12M16 6l-7 6 7 6" /></svg>
   return <Icon name="terminal" size={size} />
 }

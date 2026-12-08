@@ -79,6 +79,7 @@ try {
   const profileToggle = page.getByRole('checkbox', { name: 'Claude 2' });
   assert.equal(await profileToggle.isChecked(), false);
   await profileToggle.check();
+  await page.getByRole('button', { name: 'Refresh usage', exact: true }).click();
   const agyToggle = page.getByRole('checkbox', { name: 'Antigravity' });
   await page.getByRole('group', { name: 'Gemini Models' }).getByText('27% used').waitFor();
   await agyToggle.uncheck();

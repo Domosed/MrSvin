@@ -1,5 +1,5 @@
 // Isolated fake Claude 2 chat with a transcript and a status-line record. No agent is started.
-import { chromium } from '@playwright/test';
+import { chromium, expect } from '@playwright/test';
 import assert from 'node:assert/strict';
 import { appendFile, mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
@@ -37,10 +37,12 @@ try {
   browser = await chromium.launch({ headless: true, channel: process.env.MRMAK_TEST_BROWSER || 'msedge' });
   const page = await (await browser.newContext({ viewport: { width: 1100, height: 760 }, deviceScaleFactor: 2 })).newPage(); page.setDefaultTimeout(10000);
   const errors = []; page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/api/usage', route => route.fulfill({ json: {} }));
+  await page.route('**/api/usage/antigravity*', route => route.fulfill({ json: { groups: [], updatedAt: null } }));
   await page.goto(service.urls.chats);
   const chip = page.locator('.context-chip');
-  await chip.waitFor();
-  assert.equal((await chip.innerText()).replace(/\s+/g, ' ').trim(), '8 % 75.9k / 1M');
+  await expect(page.getByRole('status', { name: 'Session context usage' })).toHaveCount(1);
+  await expect(chip).toContainText('8% used · 75,910 / 1,000,000 tokens');
   await chip.click();
   const panel = page.getByRole('region', { name: 'Контекст' });
   await panel.waitFor();
@@ -69,10 +71,42 @@ try {
   await panel.getByRole('alert').waitFor();
   assert.match(await panel.getByRole('alert').innerText(), /поле ввода/);
   assert.equal(written.length, before);
+  session.terminal.write('\x1b[2J\x1b[HAllow this command?\r\n❯ 1. Yes\r\n  2. No\r\n');
+  await panel.getByRole('button', { name: /Обновить/ }).click();
+  await expect(panel.getByRole('alert')).toContainText('ответьте');
+  assert.equal(written.length, before);
+
   await page.keyboard.press('Escape');
   await panel.waitFor({ state: 'detached' });
+  await page.setViewportSize({ width: 320, height: 760 });
+  await expect(page.locator('.chat-context .chat-context-usage + .chat-view-toggle')).toHaveCount(1);
+  await chip.click();
+  const panelBox = await panel.boundingBox();
+  assert.ok(panelBox.x >= 0 && panelBox.x + panelBox.width <= 320);
+  if (process.env.MRMAK_TEST_NARROW_SHOT) {
+    await page.setViewportSize({ width: 380, height: 760 });
+    await page.screenshot({ path: process.env.MRMAK_TEST_NARROW_SHOT, animations: 'disabled' });
+  }
+  await page.keyboard.press('Escape');
+  await panel.waitFor({ state: 'detached' });
+  await page.setViewportSize({ width: 1100, height: 760 });
+
+  // A late response from the previous native conversation cannot refill this pane.
+  let delayed;
+  await page.route('**/api/sessions/blue/context?*', async route => {
+    if (new URL(route.request().url()).searchParams.get('nativeId') !== nativeId) return route.continue();
+    delayed = route;
+  });
+  await chip.click();
+  await expect.poll(() => !!delayed).toBe(true);
+  session.nativeId = randomUUID();
+  service.sessions.changed(session);
+  await expect(chip).toContainText('Unknown');
+  await delayed.fulfill({ json: { supported: true, total: { used: 99999, window: 1000000, percent: 10, at: new Date().toISOString() }, breakdown: null, refreshable: true } });
+  await expect(chip).toContainText('Unknown');
+  await expect(panel).toHaveCount(0);
   assert.deepEqual(errors, []);
-  console.log('Context UI passed: header meter, sorted categories with deferred tools last, MCP list, /context refresh and the draft guard.');
+  console.log('Context UI passed: one indicator, sorted categories with deferred tools last, MCP list, /context refresh and the draft guard.');
 } finally {
   await browser?.close();
   session.process = null;

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { codexBinary } from './agents.mjs';
 import { claudeTranscript } from './native-events.mjs';
 import { claudeConfigDir, isClaude } from './claude-profiles.mjs';
-import { codexHome, codexTranscript } from './codex-history.mjs';
+import { codexHome, codexSegments } from './codex-history.mjs';
 import { processSpawnOptions } from './platform.mjs';
 
 // Deletes the copy of a conversation that its CLI keeps on this computer: the
@@ -54,13 +54,13 @@ function codexDelete(id) {
 
 async function deleteCodex(session, runCodex) {
   const id = session.nativeId, home = codexHome();
-  const transcript = await codexTranscript(id, { home });
+  const segments = await codexSegments(id, { home });
   // Codex removes the session from its own stores. A CLI without the command leaves the transcript to this code.
   await runCodex(id).catch(() => {});
-  if (transcript) await rm(transcript, { force: true });
+  for (const file of segments.toReversed()) await rm(file, { force: true });
   // "codex delete" keeps the prompts in the shared history.
   const { removed } = await dropHistory(path.join(home, 'history.jsonl'), record => record.session_id === id);
-  return { files: transcript ? 1 : 0, prompts: removed.length };
+  return { files: segments.length, prompts: removed.length };
 }
 
 export async function deleteNativeConversation(session, { runCodex = codexDelete, stateDir } = {}) {

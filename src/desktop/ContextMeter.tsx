@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from './client'
 import { Icon } from './Icons'
 import { isClaude, type ChatContext, type ChatSession, type ContextCategory } from './types'
@@ -17,28 +17,43 @@ const reserved = ['Autocompact buffer', 'Free space']
 const rank = (item: ContextCategory) => item.deferred ? 2 : reserved.includes(item.name) ? 1 : 0
 const ordered = (items: ContextCategory[]) => [...items].sort((a, b) => rank(a) - rank(b) || (rank(a) === 1 ? reserved.indexOf(a.name) - reserved.indexOf(b.name) : (b.tokens || 0) - (a.tokens || 0)))
 
-export default function ContextMeter({ session }: { session: ChatSession }) {
+const number = new Intl.NumberFormat('en-US')
+
+export default function ContextMeter({ session, connected }: { session: ChatSession; connected: boolean }) {
   const [data, setData] = useState<ChatContext | null>(null)
   const [open, setOpen] = useState(false)
-  const [pending, setPending] = useState<number | null>(null)
+  const [pending, setPending] = useState<{ at: number; previous: string | null } | null>(null)
+  const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
   const box = useRef<HTMLDivElement>(null)
-  const id = session.id
-  const load = useCallback(async () => {
-    try { setData(await api<ChatContext>(`/sessions/${id}/context`)) } catch { /* The next update retries. */ }
-  }, [id])
-  // A finished turn changes the totals; the interval covers status-line updates during long turns.
+  const { id, nativeId } = session
+  const claude = isClaude(session.agent)
+  const mounted = useRef(false)
   useEffect(() => {
-    void Promise.resolve().then(load)
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  useEffect(() => {
+    if (!claude || !connected) return
+    let current = true
+    let latest = 0
+    const load = async () => {
+      const request = ++latest
+      try {
+        const next = await api<ChatContext>(`/sessions/${id}/context?nativeId=${encodeURIComponent(nativeId ?? '')}`)
+        if (current && request === latest) setData(next)
+      } catch { /* The next update retries. */ }
+    }
+    void load()
     const timer = window.setInterval(() => void load(), open || pending ? 1500 : 15000)
-    return () => clearInterval(timer)
-  }, [load, open, pending, session.completionVersion, session.activity, session.nativeId])
+    return () => { current = false; clearInterval(timer) }
+  }, [claude, connected, id, nativeId, open, pending, session.completionVersion, session.activity])
   // /context records its report in the transcript; wait for one newer than the request.
   useEffect(() => {
     if (!pending) return
     const at = Date.parse(data?.breakdown?.at || '') || 0
-    const done = at >= pending - 2000
-    const timer = window.setTimeout(() => { setPending(null); if (!done) setError('Claude не показал /context. Проверьте терминал чата.') }, done ? 0 : Math.max(0, pending + 20000 - Date.now()))
+    const done = data?.breakdown?.at !== pending.previous && at >= pending.at - 2000
+    const timer = window.setTimeout(() => { setPending(null); if (!done) setError('Claude не показал /context. Проверьте терминал чата.') }, done ? 0 : Math.max(0, pending.at + 20000 - Date.now()))
     return () => clearTimeout(timer)
   }, [pending, data])
   useEffect(() => {
@@ -50,43 +65,78 @@ export default function ContextMeter({ session }: { session: ChatSession }) {
   }, [open])
   const refresh = async () => {
     setError('')
-    try { const result = await api<{ at: string }>(`/sessions/${id}/context`, {}); setPending(Date.parse(result.at) || Date.now()) }
-    catch (error) { setError(error instanceof Error ? error.message : String(error)) }
+    setSending(true)
+    try {
+      const result = await api<{ at: string }>(`/sessions/${id}/context`, { nativeId: nativeId ?? null })
+      if (mounted.current) setPending({ at: Date.parse(result.at) || Date.now(), previous: data?.breakdown?.at ?? null })
+    } catch (error) {
+      if (!mounted.current) return
+      setPending(null)
+      setError(error instanceof Error ? error.message : String(error))
+    } finally {
+      if (mounted.current) setSending(false)
+    }
   }
-  if (!data?.supported) return null
-  const { total, breakdown } = data, claude = isClaude(session.agent)
-  const used = total?.percent ?? null
-  const level = used == null ? '' : used >= 80 ? 'high' : used >= 60 ? 'warn' : ''
+  const usage = session.contextUsage
+  const breakdown = data?.breakdown
+  const local = data?.total
+  const submittedAt = Date.parse(session.lastInputAt || '')
+  const localAt = Date.parse(local?.at || '')
+  const nativeAt = Date.parse(usage?.updatedAt || '')
+  const currentLocal = !!local && (!Number.isFinite(submittedAt) || localAt >= submittedAt)
+  const preferLocal = currentLocal && (Number.isFinite(nativeAt) && localAt > nativeAt || usage?.usedTokens == null && usage?.reason !== 'compacted')
+  const compacted = connected && (preferLocal ? local?.compacted : usage?.reason === 'compacted')
+  const used = connected && !compacted ? (preferLocal ? local?.used : usage?.usedTokens) ?? null : null
+  const exactLimit = claude ? local?.window ?? breakdown?.window : null
+  const limit = connected ? exactLimit ?? usage?.limitTokens ?? null : null
+  const usedPercent = used === null || limit === null || limit <= 0 ? null
+    : preferLocal && local?.percent != null ? local.percent : Math.round(used / limit * 100)
+  const estimatedLimit = claude && exactLimit == null && limit !== null
+  const detail = !connected ? 'Unknown · disconnected'
+    : compacted ? 'Unknown · waiting after compact'
+    : used !== null ? limit === null ? `${number.format(used)} tokens · limit unknown` : `${usedPercent}% used · ${number.format(used)} / ${number.format(limit)} tokens`
+    : usage?.reason === 'unavailable' || !['codex', 'claude', 'claude2', 'opencode', 'antigravity'].includes(session.agent) ? 'Unavailable'
+    : limit !== null ? `Unknown · limit ${number.format(limit)} tokens`
+    : 'Unknown · waiting for native data'
+  const label = estimatedLimit && connected ? `${detail} · estimated limit` : detail
+  const title = [
+    'Latest reported context occupancy.',
+    estimatedLimit ? 'The limit is estimated from the model name, not reported by the CLI.' : '',
+    usage?.source === 'antigravity' ? 'Antigravity: the CLI estimate of the latest request context and its context limit.' : '',
+    usage?.source === 'opencode' ? 'OpenCode: latest completed message tokens. The event does not report a context limit.' : '',
+    usage?.updatedAt ? `Native report: ${usage.updatedAt}` : '',
+  ].filter(Boolean).join(' ')
+  const level = usedPercent == null ? '' : usedPercent >= 80 ? 'high' : usedPercent >= 60 ? 'warn' : ''
   const scale = breakdown?.window || 0
   const segments = breakdown && scale ? breakdown.categories.filter(item => !item.deferred && !reserved.includes(item.name) && item.tokens) : []
-  const label = total?.compacted ? 'после /compact' : total ? `${percent(used)} · ${tokens(total.used)} / ${tokens(total.window)}` : 'нет данных'
-  return <div className="context-meter" ref={box}>
-    <button className={`context-chip ${level}`} aria-expanded={open} aria-label={`Контекст: ${label}`} title="Контекст чата" onClick={() => setOpen(value => !value)}>
-      <span className="context-chip-bar"><i style={{ width: `${Math.min(100, used ?? 0)}%` }} /></span>
-      <span className="context-chip-percent">{total?.compacted ? '—' : percent(used)}</span>
-      {total && !total.compacted && <span className="context-chip-tokens">{tokens(total.used)} / {tokens(total.window)}</span>}
-    </button>
-    {open && <section className="context-panel" aria-label="Контекст">
+  return <div className="chat-context-usage" ref={box}>
+    <div className="context-summary" role="status" aria-label="Session context usage" title={`${label}. ${title}`}>
+      {claude && connected
+        ? <button className="context-chip" aria-expanded={open} aria-label="Контекст чата" onClick={() => setOpen(value => !value)}><span className="context-prefix">Context </span><strong>{label}</strong></button>
+        : <span className="context-readout"><span className="context-prefix">Context </span><strong>{label}</strong></span>}
+      {usedPercent !== null && <meter min={0} max={100} value={Math.min(100, usedPercent)} aria-label="Context used" />}
+    </div>
+    {open && connected && claude && <section className="context-panel" aria-label="Контекст">
       <header><strong>Контекст</strong><button className="desk-icon" onClick={() => setOpen(false)} aria-label="Закрыть контекст"><Icon name="close" size={15} /></button></header>
-      <div className="context-total"><span>Использовано: {percent(used)}</span><span>{tokens(total?.used)} / {tokens(total?.window)}</span></div>
-      <div className={`context-stack ${level}`} role="img" aria-label={`Заполнено ${percent(used)}`}>
-        {segments.length ? segments.map(item => <i key={item.name} style={{ width: `${(item.tokens || 0) / scale * 100}%`, background: color(item) }} />) : <i style={{ width: `${Math.min(100, used ?? 0)}%` }} />}
+      <div className="context-total"><span>Использовано: {percent(usedPercent)}</span><span>{tokens(used)} / {tokens(limit)}</span></div>
+      <div className={`context-stack ${level}`} role="img" aria-label={`Заполнено ${percent(usedPercent)}`}>
+        {segments.length ? segments.map(item => <i key={item.name} style={{ width: `${(item.tokens || 0) / scale * 100}%`, background: color(item) }} />) : <i style={{ width: `${Math.min(100, usedPercent ?? 0)}%` }} />}
       </div>
-      {total?.compacted && <p className="context-note">Контекст сжат через /compact. Значение обновится после следующего ответа.</p>}
-      {!total && <p className="context-note">Данные появятся после первого ответа агента.</p>}
-      {total?.source === 'transcript' && total.window == null && <p className="context-note">Размер окна станет известен после /context или ответа с активной статус-строкой.</p>}
+      {compacted && <p className="context-note">Контекст сжат через /compact. Значение обновится после следующего ответа.</p>}
+      {used == null && !compacted && <p className="context-note">Данные появятся после первого ответа агента.</p>}
+      {used != null && limit == null && <p className="context-note">Размер окна станет известен после /context или ответа с активной статус-строкой.</p>}
       {breakdown ? <ul className="context-categories">{ordered(breakdown.categories).map(item => <li key={item.name} className={item.deferred ? 'deferred' : ''}>
         <i style={{ background: color(item) }} /><span>{item.name}</span><span>{tokens(item.tokens)}</span><strong>{item.deferred ? '—' : percent(item.percent, 1)}</strong>
-      </li>)}</ul> : <p className="context-note">{claude ? 'Разбивка по категориям появится после /context. Нажмите «Обновить».' : 'Codex не сообщает разбивку по категориям.'}</p>}
+      </li>)}</ul> : <p className="context-note">Разбивка по категориям появится после /context. Нажмите «Обновить».</p>}
       {breakdown?.lists.map(list => <details key={list.title} className="context-list"><summary><span>{titles[list.title] || list.title}</span><small>{list.items.length}</small></summary>
         <ul>{list.items.map((item, index) => <li key={`${item.name}-${index}`}><span title={item.detail || undefined}>{item.name}{item.detail && <small>{item.detail}</small>}</span><span>{tokens(item.tokens)}</span></li>)}</ul>
       </details>)}
-      {claude && <footer>
+      <footer>
         <span>{breakdown?.at ? `Разбивка из /context · ${time(breakdown.at)}` : 'Разбивки ещё нет'}</span>
-        <button className="context-refresh" disabled={!data.refreshable || !!pending} onClick={() => void refresh()} title={data.refreshable ? 'Отправить /context в этот чат. Команда локальная и не тратит токены.' : 'Доступно, когда чат запущен и агент свободен'}>
-          <Icon name="refresh" size={12} />{pending ? 'Обновляю…' : 'Обновить'}
+        <button className="context-refresh" disabled={!data?.refreshable || session.status !== 'running' || session.activity !== 'idle' || !!session.waitingFor || sending || !!pending} onClick={() => void refresh()} title={data?.refreshable ? 'Отправить /context в этот чат. Команда локальная и не тратит токены.' : 'Доступно, когда чат запущен и агент свободен'}>
+          <Icon name="refresh" size={12} />{pending || sending ? 'Обновляю…' : 'Обновить'}
         </button>
-      </footer>}
+      </footer>
       {error && <p className="desk-error-inline" role="alert">{error}</p>}
     </section>}
   </div>
