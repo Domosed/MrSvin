@@ -1,5 +1,5 @@
 import { cardSourceUrl, type CardDocument } from '../../desktop/service/card-schema.mjs'
-import { MarkdownView } from './MarkdownDocument'
+import { MarkdownView } from './MarkdownView'
 import { ZoomImage } from './ImagePreview'
 import { statusLabels } from '../lib/card-labels'
 import '../styles/editable-cards.css'

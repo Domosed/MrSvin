@@ -1,5 +1,5 @@
 import { Fragment as ReactFragment, useCallback, useEffect, useRef, useState } from 'react'
-import { api, onServiceEvent, reportError, selectChat, sendEvent, useDesktop, windowAction } from './client'
+import { api, desktopState, onServiceEvent, reportError, selectChat, sendEvent, useDesktop, windowAction } from './client'
 import { isClaude, type AgentId, type ChatSession, type Effort } from './types'
 import { Icon, Nose } from './Icons'
 import { defaultEffort, effortAgents, efforts } from './effort'
@@ -127,6 +127,21 @@ function History({ close, choose }: { close: () => void; choose: (id: string) =>
 
 const focusChatInput = (id: string) => requestAnimationFrame(() => window.dispatchEvent(new CustomEvent('mrmak-focus-chat', { detail: { id } })))
 
+function DisconnectedChat({ session, connected }: { session: ChatSession; connected: boolean }) {
+  const [pending, setPending] = useState<'resume' | 'fresh' | null>(null)
+  async function start(action: 'resume' | 'fresh') {
+    if (pending || !connected) return
+    setPending(action)
+    try { await api(`/sessions/${session.id}/${action}`, {}) }
+    catch (error) { reportError(error) }
+    finally { setPending(null) }
+  }
+  return <div className="terminal-reconnect">
+    <span role="status">{pending === 'fresh' ? 'Starting a new conversation…' : pending === 'resume' ? 'Reconnecting…' : session.restoreError || 'Session disconnected.'}</span>
+    <button type="button" disabled={!connected || !!pending} onClick={() => start('resume')}>Reconnect</button>
+    {session.agent !== 'shell' && <button type="button" disabled={!connected || !!pending} onClick={() => start('fresh')} title="Start fresh in this tab with the same settings. The previous chat stays in History.">New conversation</button>}
+  </div>
+}
 
 function ChatPane({ session, focused, split, focus, closeSplit, splitRight, canSplit, fontSize, changeFont, groups, closeChat, openOptions }: {
   session: ChatSession; focused: boolean; split: boolean; focus: () => void; closeSplit: () => void; splitRight: () => void; canSplit: boolean
@@ -175,8 +190,8 @@ function ChatPane({ session, focused, split, focus, closeSplit, splitRight, canS
       {menu && focused && <div className="chat-options">{renaming ? <form className="inline-rename" onSubmit={rename}><input autoFocus value={title} onChange={event => setTitle(event.target.value)} aria-label="English chat name" /><button type="submit">Save</button></form> : <button onClick={() => { setTitle(session.name); setRenaming(true) }}>Rename chat</button>}<button onClick={splitRight} disabled={!canSplit}><Icon name="split" size={14} /> Split right</button><button onClick={() => api(`/sessions/${session.id}`, { pinned: !session.pinned }, 'PATCH').catch(reportError)}>{session.pinned ? 'Unpin from History' : 'Pin in History'}</button><button onClick={() => api('/reveal', { path: session.cwd }).catch(reportError)}>Show working folder</button><button onClick={() => api(`/sessions/${session.id}/clear`, {}).then(() => setMenu(false)).catch(reportError)} title="Clear visible scrollback; keep the agent conversation">Clear terminal scrollback</button><div className="group-setting"><span>Group</span><GroupPicker value={session.group} groups={groups} onChange={value => api(`/sessions/${session.id}`, { group: value }, 'PATCH').catch(reportError)} /></div><div className="chat-color-setting"><span>Tab color</span><div role="group" aria-label="Tab color"><button className={`tab-color-swatch no-color ${!session.tabColor ? 'selected' : ''}`} aria-label="No tab color" aria-pressed={!session.tabColor} onClick={() => api(`/sessions/${session.id}`, { tabColor: null }, 'PATCH').catch(reportError)} title="No color" />{tabColors.map(color => <button key={color.value} className={`tab-color-swatch ${session.tabColor === color.value ? 'selected' : ''}`} style={{ '--swatch': color.value } as React.CSSProperties} aria-label={`${color.name} tab color`} aria-pressed={session.tabColor === color.value} title={color.name} onClick={() => api(`/sessions/${session.id}`, { tabColor: color.value }, 'PATCH').catch(reportError)} />)}</div></div><div className="terminal-appearance-setting"><span>Terminal appearance <small>All chats</small></span><div role="group" aria-label="Terminal appearance">{[['original', 'Original CLI colors'], ['focus', 'Mr. Свин Focus']].map(([value, label]) => <button key={value} aria-pressed={(state.settings.terminalAppearance || 'original') === value} onClick={() => api('/settings', { terminalAppearance: value }).catch(reportError)}>{label}</button>)}</div><p><i className="legend-user" />You <i className="legend-agent" />Agent <i className="legend-detail" />Details</p></div><div className="option-select-setting"><span>Suggest a fresh chat <small>Claude Code and Codex · saves tokens</small></span><select aria-label="Suggest a fresh chat when context is" value={state.settings.handoffAt ?? 70} onChange={event => api('/settings', { handoffAt: Number(event.target.value) }).catch(reportError)}>{[[0, 'Off'], [50, 'When context is 50% full'], [70, 'When context is 70% full'], [85, 'When context is 85% full']].map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div><div className="option-select-setting"><span>CLI events in Conversation <small>Agents, commands, notices</small></span><select aria-label="CLI events in Conversation" value={state.settings.systemEvents || 'compact'} onChange={event => api('/settings', { systemEvents: event.target.value }).catch(reportError)}>{[['compact', 'Compact · open on click'], ['full', 'Expanded'], ['hidden', 'Hidden']].map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div><div className="font-control"><span>Terminal text</span><button onClick={() => changeFont(-1)}>−</button><span>{fontSize}</span><button onClick={() => changeFont(1)}>+</button></div><button onClick={() => { closeChat(session.id); setMenu(false) }}>Close tab · keep in History</button></div>}
       {(session.agent === 'codex' || isClaude(session.agent)) && <HandoffOffer key={`handoff-${session.id}`} session={session} threshold={state.settings.handoffAt ?? 70} agentLabel={agent?.label || session.agent} />}
       {view === 'conversation' ? <Conversation key={session.id} session={session} connected={state.connected} agentLabel={agent?.label || session.agent} openTerminal={() => showView('terminal', false)} systemEvents={state.settings.systemEvents} focused={focused} /> : <TerminalPane key={session.id} id={session.id} agent={session.agent} fontSize={fontSize} appearance={state.settings.terminalAppearance || 'original'} optionMeta={!!state.settings.terminalOptionMeta} onAttachmentStatus={attachmentStatus} focused={focused} />}
-      {!running && <div className="terminal-reconnect"><span>{session.restoreError || 'Reconnecting to your conversation…'}</span><button onClick={() => api(`/sessions/${session.id}/resume`, {}).catch(reportError)}>Reconnect</button></div>}
-      <footer className="chat-status">{attachmentNotice.id === session.id && attachmentNotice.text ? <span className="attachment-status" role="status"><Icon name="attach" size={12} /><span>{attachmentNotice.text}</span></span> : <><span><i className={state.connected ? 'connected-dot' : 'disconnected-dot'} />{state.connected ? running ? 'Connected · autosaved' : 'Reconnecting…' : 'Reconnecting…'}</span><span>{hasConversationView(session) && <><ModelMenu key={session.id} session={session} model={model} modelName={modelName} effort={effort} running={running} onOpenTerminal={() => showView('terminal', false)} /> · </>}{!hasConversationView(session) && session.effort && `${session.effort} · `}<span title="Terminal permissions">{session.agent === 'shell' ? (isMac ? 'macOS' : isWindows ? 'Windows' : 'Local') : session.bypass ? 'Bypass' : 'CLI permissions'}</span></span><span className="status-shortcut">{modLabel}V · image</span></>}</footer>
+      {!running && <DisconnectedChat session={session} connected={state.connected} />}
+      <footer className="chat-status">{attachmentNotice.id === session.id && attachmentNotice.text ? <span className="attachment-status" role="status"><Icon name="attach" size={12} /><span>{attachmentNotice.text}</span></span> : <><span><i className={state.connected && running ? 'connected-dot' : 'disconnected-dot'} />{state.connected ? running ? 'Connected · autosaved' : 'Disconnected' : 'Reconnecting…'}</span><span>{hasConversationView(session) && <><ModelMenu key={session.id} session={session} model={model} modelName={modelName} effort={effort} running={running} onOpenTerminal={() => showView('terminal', false)} /> · </>}{!hasConversationView(session) && session.effort && `${session.effort} · `}<span title="Terminal permissions">{session.agent === 'shell' ? (isMac ? 'macOS' : isWindows ? 'Windows' : 'Local') : session.bypass ? 'Bypass' : 'CLI permissions'}</span></span><span className="status-shortcut">{modLabel}V · image</span></>}</footer>
 
   </section>
 }
@@ -194,6 +209,15 @@ export default function Chats() {
   const session = active.find(item => item.id === state.selectedId) || active[0]
   const splitKey = `mrmak.chatSplit.${state.repo}`
   const [split, setSplit] = useState<ChatSplit | null>(() => readSplit(splitKey))
+  useEffect(() => onServiceEvent(event => {
+    if (event.type !== 'replaced' || !event.id || !event.sessionId) return
+    const { id, sessionId } = event
+    const current = desktopState()
+    const previous = current.sessions.find(item => item.id === id)
+    if (previous) saveChatView(sessionId, chatView(previous), false)
+    setSplit(value => value?.left === id ? { ...value, left: sessionId } : value?.right === id ? { ...value, right: sessionId } : value)
+    if (current.selectedId === id) { selectChat(sessionId); focusChatInput(sessionId) }
+  }), [])
   const [ratio, setRatio] = useState(() => readSplitRatio(splitKey + '.ratio'))
   const layout = resolveSplit(split, session?.id, active.map(item => item.id))
   // Adjust the layout when an external selection changes or a pane's chat closes.

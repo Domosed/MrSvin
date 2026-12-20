@@ -207,6 +207,10 @@ export async function createService({ repo, uiDir, stateDir, token = secret(), n
   coordinator.on('error-detail', error => broadcast('service-error', { error }));
   sessions.on('session', session => { broadcast('session', { session }); integrations.publish('session', { event: session.status, session }).catch(() => {}); });
   sessions.on('screen-cleared', ({ id }) => broadcast('screen-cleared', { id }));
+  sessions.on('replaced', ({ id, sessionId }) => {
+    if (selectedId === id) { selectedId = sessionId; settings.selectedId = sessionId; scheduleSettings(); }
+    broadcast('replaced', { id, sessionId });
+  });
   sessions.on('removed', ({ id }) => broadcast('removed', { id }));
   sessions.on('service-error', error => broadcast('service-error', { error: publicError(error) }));
   sessions.on('output', output => {
@@ -458,6 +462,7 @@ export async function createService({ repo, uiDir, stateDir, token = secret(), n
           if (method === 'POST' && action === 'focus') return json(response, 200, focus(id));
           if (method === 'POST' && action === 'stop') return json(response, 200, sessions.stop(id));
           if (method === 'POST' && action === 'resume') { const session = await sessions.resume(id, data.nativeId); focus(id); return json(response, 200, session); }
+          if (method === 'POST' && action === 'fresh') return json(response, 201, await sessions.newConversation(id));
           if (method === 'POST' && action === 'attach') return json(response, 200, await attach(id, data.paths));
           if (method === 'POST' && action === 'clear') return json(response, 200, await sessions.clearScreen(id));
           if (method === 'POST' && action === 'delete') {

@@ -41,15 +41,24 @@ export function PathReveal({ path }: { path: string }) {
     onClick={event => { event.preventDefault(); event.stopPropagation(); api('/reveal', { path, sessionId: paths.sessionId }).catch(reportError) }}><Icon name="folder" size={12} /></button>
 }
 
+function Mention({ path, children }: { path: string; children: React.ReactNode }) {
+  const paths = useContext(Paths)
+  const markdown = /\.md$/i.test(path) && paths?.found[path] === 'file'
+  return <>{markdown ? <a href={path} title={'Открыть в Workspace · ' + path} onClick={event => {
+    event.preventDefault()
+    api('/preview/show', { path, sessionId: paths.sessionId }).catch(reportError)
+  }}>{children}</a> : children}<PathReveal path={path} /></>
+}
+
 // Markdown elements that remarkPaths marked with data-path.
 type Marked<T> = T & ExtraProps & { 'data-path'?: string }
 export function PathSpan(props: Marked<React.ComponentProps<'span'>>) {
   const { node, 'data-path': path, children, ...rest } = props
   void node
-  return <span {...rest}>{children}{path && <PathReveal path={path} />}</span>
+  return <span {...rest}>{path ? <Mention path={path}>{children}</Mention> : children}</span>
 }
 export function PathCode(props: Marked<React.ComponentProps<'code'>>) {
   const { node, 'data-path': path, ...rest } = props
   void node
-  return path ? <><code {...rest} /><PathReveal path={path} /></> : <code {...rest} />
+  return path ? <Mention path={path}><code {...rest} /></Mention> : <code {...rest} />
 }

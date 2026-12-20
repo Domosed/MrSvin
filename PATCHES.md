@@ -312,6 +312,30 @@ chats, read acknowledgements and opening and dismissing a Codex approval menu.
 The Codex icon uses the monochrome mark from the last page of OpenAI's
 [Codex-maxxing white paper](https://cdn.openai.com/pdf/8a9f00cf-d379-4e20-b06f-dd7ba5196a11/OAI_WhitePaper_Codex-maxxing26.pdf#page=27).
 
+## 20. Markdown pages and file previews
+
+Workspace cards can use Markdown files directly. The shared reader supports
+highlighted code with a copy button, checklists, tables, callouts, links to
+headings and relative images. In desktop chats, click a Markdown file path to
+preview it in Workspace. The folder button still reveals it in the file manager.
+
+See [Markdown as a page](processes/workspace-authoring.md#markdown-as-a-page)
+for the registration commands. The browser checks in `markdown-ui.mjs` and
+`reveal-sound-ui.mjs` cover registration, navigation, previews and chat links.
+
+## 21. New conversation in a disconnected tab
+
+Choose **Reconnect** to retry the original session or **New conversation** to
+start fresh in the same tab. The latter keeps the agent, working directory,
+model, reasoning effort, permissions, tab position, group, color, pin, view and
+split pane. The original entry and saved screen stay in History. A missing
+provider transcript cannot be recovered by starting a new conversation.
+
+Only stopped or exited agent chats offer this action. Shell terminals keep
+Reconnect. A failed launch leaves the original tab open. The service tests in
+`new-conversation.test.mjs` cover fresh IDs, duplicate requests and saved state.
+The `new-conversation-ui.mjs` browser test covers both views and split panes.
+
 ## Checks and source-only build limits
 
 Run the checks listed in the README. `desktop:test:patches:ui` includes the

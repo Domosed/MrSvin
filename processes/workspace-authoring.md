@@ -18,6 +18,29 @@
 7. Open every changed tab at wide and narrow widths, test links and media,
    then report the outcome. A built installer is not an installed update.
 
+## Markdown as a page
+
+Write a UTF-8 Markdown file of up to 2 MB in the card folder. Use a heading,
+relative image paths, fenced code with a language, tables, checklists and
+optional `> [!NOTE]` callouts. Avoid raw HTML. A regular step such as
+`{"name":"Plan","path":"plan.md"}` uses the Markdown reader automatically.
+Omit `viewer`.
+
+Run these commands from the repository root after writing the files. Replace
+the example values with the actual date, card and page names.
+
+```sh
+node scripts/workspace-markdown.mjs --id example --file workspace/2026-01-15_example/plan.md --name "Plan" --title "Project plan" --description "Goals and milestones" --category dev
+node scripts/workspace-markdown.mjs --id example --file workspace/2026-01-15_example/notes.md --name "Notes"
+```
+
+The first command creates a standalone card. The second adds a tab to the
+same card. Rerun with the same ID, path and tab name after edits to refresh
+`updated` without duplicating tabs. Check the returned zero-based step in
+Workspace at `#/<id>/<step>`. Link the file in the chat reply as well.
+
+## HTML reports
+
 New HTML reports can begin with:
 
 ```html

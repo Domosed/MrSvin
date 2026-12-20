@@ -1,9 +1,8 @@
 import type { IBufferLine, IDecoration, ILink, ILinkProvider, IMarker, Terminal } from '@xterm/xterm'
 
-// File and folder paths in an agent's terminal: a click shows the file in
-// Explorer, and a folder icon on the first free cell after an existing path
-// does the same. Absolute Windows paths are always links; relative ones, such as
-// .cache\backup or src/app.ts, count only when they exist in the chat folder.
+// Clicking Markdown opens Workspace. Other paths and all folder icons
+// reveal the item in the file manager. Relative paths require a match
+// inside the chat folder.
 
 export type PathKinds = Record<string, 'file' | 'folder'>
 type Cell = { x: number; y: number }
@@ -11,7 +10,7 @@ type Line = { text: string; cells: Cell[] }
 type Mention = { index: number; length: number; path: string; absolute: boolean }
 
 const windowsPath = /(?<![\p{L}\p{N}_\\/])[A-Za-z]:[\\/][^\s"'<>|*?`]*[^\s"'<>|*?`.,;:!)\]}»]/gu
-const relativePath = /(?<![\p{L}\p{N}_.\\/:~-])(?:\.{1,2}[\\/])?(?:[\p{L}\p{N}_.-]+[\\/])+[\p{L}\p{N}_-][\p{L}\p{N}_.-]*[\\/]?/gu
+const relativePath = /(?<![\p{L}\p{N}_.\\/:~-])(?:[\p{L}\p{N}_.-]+\.[mM][dD](?![\p{L}\p{N}_/\\-]|\.[\p{L}\p{N}])|(?:\.{1,2}[\\/])?(?:[\p{L}\p{N}_.-]+[\\/])+[\p{L}\p{N}_-][\p{L}\p{N}_.-]*[\\/]?)/gu
 
 // A :line or :line:column suffix points inside the file; closing punctuation is not part of the path.
 export function terminalMentions(text: string): Mention[] {

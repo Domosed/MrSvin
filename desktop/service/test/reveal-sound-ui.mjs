@@ -70,6 +70,19 @@ try {
   assert.deepEqual(shown, [model, path.dirname(model)]);
   if (process.env.MRMAK_TEST_SHOT) await page.screenshot({ path: process.env.MRMAK_TEST_SHOT });
 
+  const workspace = await context.newPage();
+  await workspace.goto(service.urls.workspace);
+  await workspace.getByLabel('Открыть Markdown', { exact: true }).waitFor();
+  const verifyNotes = async () => {
+    await expect(workspace.locator('.file-preview .mak-markdown h1')).toHaveText('Notes');
+    await workspace.getByLabel('Close file preview').click();
+    await expect(workspace.locator('.file-preview')).toHaveCount(0);
+  };
+  await reply.getByRole('link', { name: 'docs/notes.md:3' }).click();
+  await verifyNotes();
+  await reply.getByRole('link', { name: 'link', exact: true }).click();
+  await verifyNotes();
+
   // A path in the terminal is a link that shows the file in its folder.
   await page.getByRole('button', { name: 'Terminal', exact: true }).click();
   const row = page.locator('.xterm-rows > div').filter({ hasText: 'Saved the model to' });
@@ -87,6 +100,16 @@ try {
   // xterm keeps the icons on the screen, over their rows, and the text stays visible.
   const screen = await page.locator('.xterm-screen').boundingBox(), backup = await page.locator('.xterm-rows > div').filter({ hasText: 'Backup in' }).boundingBox();
   for (const box of await icons.evaluateAll(items => items.map(item => item.getBoundingClientRect().toJSON()))) assert.ok(box.y >= screen.y && box.y + box.height <= screen.y + screen.height && box.x > screen.x + 50, JSON.stringify(box));
+  // Use the real rendered width after xterm fits the pane.
+  const mdIcon = await icons.nth(2).boundingBox();
+  const mdCell = (mdIcon.x - screen.x) / Number(await icons.nth(2).getAttribute('data-column'));
+  const mdX = mdIcon.x - 6 * mdCell, mdY = backup.y + backup.height / 2;
+  await page.mouse.move(mdX - mdCell, mdY);
+  await page.mouse.move(mdX, mdY);
+  await page.locator('.xterm-cursor-pointer').waitFor();
+  await page.mouse.click(mdX, mdY);
+  await verifyNotes();
+  await workspace.close();
   const second = await icons.nth(1).boundingBox();
   assert.ok(Math.abs(second.y - backup.y) < 2, 'the icon is on the row of its path');
   await expect(page.locator('.xterm-rows')).toContainText('Notes in docs/notes.md here');

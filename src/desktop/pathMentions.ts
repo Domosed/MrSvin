@@ -9,11 +9,13 @@ export const pathOf = (text: string) => text.trim().replace(/#L\d+.*$/, '').repl
 const tick = '`'
 const absolute = String.raw`[A-Za-z]:[\\/][^\s"'<>|*?${tick}]*[^\s"'<>|*?${tick}.,;:!)\]}»]`
 const relative = String.raw`(?:\.{1,2}[\\/])?(?:[\p{L}\p{N}_.-]+[\\/])+[\p{L}\p{N}_.-]*\.[\p{L}\p{N}]{1,10}`
-const mention = new RegExp(String.raw`(?<![\p{L}\p{N}_.\\/:-])(?:${absolute}|${relative})(?:(?::\d+){1,2})?(?![\p{L}\p{N}_\\/])`, 'gu')
+const markdown = String.raw`[\p{L}\p{N}_.-]+\.[mM][dD](?!\.[\p{L}\p{N}])`
+const mention = new RegExp(String.raw`(?<![\p{L}\p{N}_.\\/:-])(?:${absolute}|${relative}|${markdown})(?:(?::\d+){1,2})?(?![\p{L}\p{N}_\\/])`, 'gu')
 
 // `code` that holds only a path; an absolute one may contain spaces.
 export function codePath(value: string) {
   const text = value.trim()
+  if (/^[\p{L}\p{N}_. -]+\.md$/iu.test(pathOf(text))) return pathOf(text)
   if (/^[A-Za-z]:[\\/][^<>|*?"\n]*$/.test(text)) return pathOf(text)
   if (!text.includes('://') && /^(?:\.{1,2}[\\/])?[^\s<>|*?"':]+[\\/][^\s<>|*?"]*$/u.test(text)) return pathOf(text)
   return null

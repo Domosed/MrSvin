@@ -4,6 +4,7 @@ import { api, desktopState, reportError, setPreview, uploadFile, useDesktop, win
 import type { FileEntry, Folder, Preview } from './types'
 import { Icon } from './Icons'
 import MarkdownDocument from '../components/MarkdownDocument'
+import { MarkdownView } from '../components/MarkdownView'
 import WorkspaceSettings from './WorkspaceSettings'
 import McpPanel from './McpPanel'
 import { ZoomImage } from '../components/ImagePreview'
@@ -18,10 +19,10 @@ export function FilePreview({ file }: { file: Preview }) {
   const kind = file.url && failed === file.url ? 'unsupported' : file.kind
   const reason = kind === file.kind ? file.reason : 'Open this file in its desktop application.'
   const fail = () => setFailed(file.url || '')
-  return <div className="file-preview"><header><span><Icon name="files" size={16} /><strong title={file.name}>{file.name}</strong><small>{Math.max(1, Math.round(file.size / 1024)).toLocaleString()} KB</small></span><div><button className="desk-icon" onClick={() => api('/reveal', { path: file.path }).catch(reportError)} title={`Show in ${fileManager}`}><Icon name="external" size={17} /></button><button className="desk-icon" onClick={() => setPreview(null)} title="Back to Workspace" aria-label="Close file preview"><Icon name="close" size={18} /></button></div></header><div className={`file-preview-body ${kind}`}>
+  return <div className="file-preview"><header><span><Icon name="files" size={16} /><strong title={file.name}>{file.name}</strong><small>{Math.max(1, Math.round(file.size / 1024)).toLocaleString()} KB</small></span><div>{file.path ? <button className="desk-icon" onClick={() => api('/reveal', { path: file.path }).catch(reportError)} title={`Show in ${fileManager}`}><Icon name="external" size={17} /></button> : <small>Только чтение</small>}<button className="desk-icon" onClick={() => setPreview(null)} title="Back to Workspace" aria-label="Close file preview"><Icon name="close" size={18} /></button></div></header><div className={`file-preview-body ${kind}`}>
     {file.kind === 'diff' && <DiffView text={file.text || ''} />}
     {file.kind === 'map' && file.map && <FolderMap map={file.map} />}
-    {file.kind === 'text' && (/\.md$/i.test(file.name) ? <MarkdownDocument key={`${file.path}:${file.revision}`} file={file} /> : <pre>{file.text}</pre>)}
+    {file.kind === 'text' && (/\.md$/i.test(file.name) ? !file.path ? <div className="markdown-reader"><MarkdownView text={file.text || ''} /></div> : <MarkdownDocument key={`${file.path}:${file.revision}`} file={file} /> : <pre>{file.text}</pre>)}
     {file.kind === 'document' && file.url && <ReportFrame url={file.url} title={file.name} sandbox={REPORT_SANDBOX} />}
     {kind === 'image' && <ZoomImage src={file.url} alt={file.name} onError={fail} />}
     {kind === 'video' && <video src={file.url} controls onError={fail} />}
@@ -123,6 +124,32 @@ function treeKeys(event: KeyboardEvent<HTMLDivElement>) {
     while (next > 0 && Number(rows[next].getAttribute('aria-level')) >= Number(row.getAttribute('aria-level'))) next--
   }
   rows[Math.max(0, Math.min(rows.length - 1, next))]?.focus()
+}
+
+// A browser file picker grants access to this file only. Never pass the
+// basename to the service as a path or use it as an editor draft key.
+function OpenMarkdown() {
+  const picker = useRef<HTMLInputElement>(null)
+  async function open(file: File) {
+    if (!/\.md$/i.test(file.name) || file.size > 2 * 1024 * 1024) {
+      reportError('Выберите файл .md размером до 2 МБ.')
+      return
+    }
+    const text = await file.text()
+    setPreview({ name: file.name, size: file.size, kind: 'text', path: '', text })
+  }
+  return <>
+    <button className="rail-tool" title="Открыть файл Markdown с диска" aria-label="Открыть Markdown" onClick={() => picker.current?.click()}>
+      <svg width="20" height="18" viewBox="0 0 24 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" aria-hidden="true">
+        <rect x="1" y="2" width="22" height="16" rx="2"/><path d="M5 14V6l3.5 5L12 6v8M17 6v8m-3-3 3 3 3-3"/>
+      </svg><span>Открыть</span>
+    </button>
+    <input type="file" accept=".md" hidden ref={picker} onChange={event => {
+      const file = event.target.files?.[0]
+      event.target.value = ''
+      if (file) void open(file).catch(reportError)
+    }} />
+  </>
 }
 
 export default function FilesRail() {
@@ -289,7 +316,12 @@ export default function FilesRail() {
       <input ref={input} type="file" multiple hidden onChange={event => { void copy(Array.from(event.target.files || []), destination); event.target.value = '' }} />
       {panel === 'files' ? <><div className="file-mode"><button className={mode === 'main' ? 'selected' : ''} onClick={() => { setMode('main'); navigate(repo) }}>Main folders</button><button className={mode === 'all' ? 'selected' : ''} onClick={() => setMode('all')}>All files</button></div>
       <div className="file-shortcuts">{['inbox', 'projects', 'workspace', 'knowledge', 'processes'].map(name => <button key={name} {...dropProps(`${repo}/${name}`)} className={dropTarget === pathKey(`${repo}/${name}`) ? 'drop-target' : ''} onClick={() => { navigate(repo); const path = `${repo}/${name}`; setExpanded(current => new Set([...current, pathKey(path)])); setSelected(path); setDestination(path) }}><Icon name="folder" size={14} />{name}</button>)}</div></> : <div className="skill-locations">{[['Claude', '.claude/skills'], ['Codex', '.agents/skills'], ['Knowledge', 'knowledge'], ['Processes', 'processes']].map(([label, path]) => <button key={path} aria-pressed={pathKey(root) === pathKey(`${repo}/${path}`)} onClick={() => { setMode('all'); navigate(`${repo}/${path}`) }}>{label}</button>)}<p>Project skills · open a SKILL.md to read or edit.</p></div>}
-      <form className="file-path" onSubmit={event => { event.preventDefault(); setMode('all'); navigate(typedPath) }}><button type="button" title="Parent folder" onClick={() => { setMode('all'); navigate(rootFolder?.parent || repo) }}><Icon name="up" size={15} /></button><input value={typedPath} onChange={event => setTypedPath(event.target.value)} spellCheck={false} aria-label="Folder path" /><button type="submit" title="Open folder"><Icon name="arrow" size={14} /></button></form>
+      <form className="file-path" onSubmit={event => { event.preventDefault(); const path = typedPath.trim().replace(/^"|"$/g, '')
+        if (/\.md$/i.test(path)) {
+          api<Preview>('/preview?path=' + encodeURIComponent(path)).then(setPreview).catch(reportError)
+          return
+        }
+        setMode('all'); navigate(path) }}><button type="button" title="Parent folder" onClick={() => { setMode('all'); navigate(rootFolder?.parent || repo) }}><Icon name="up" size={15} /></button><input value={typedPath} onChange={event => setTypedPath(event.target.value)} spellCheck={false} aria-label="Folder path" title="Путь к папке или файлу .md" /><button type="submit" title="Open folder"><Icon name="arrow" size={14} /></button></form>
       {git.status?.branch && <p className="file-branch" title={git.status.repository || ''}><span>⎇ {git.status.branch.name}</span>{git.status.branch.upstream && <small>{git.status.branch.ahead ? `↑${git.status.branch.ahead} ` : ''}{git.status.branch.behind ? `↓${git.status.branch.behind} ` : ''}{!git.status.branch.ahead && !git.status.branch.behind ? 'up to date' : ''}</small>}<small>{git.status.files.length} changed</small>{chat && <small className="file-agent" title={chat.cwd}>{chat.name}</small>}</p>}
       <div className="file-filter"><Icon name="search" size={14} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Filter file names…" aria-label="Filter file names in expanded folders" /></div>
       <div className={`file-list ${dropTarget === pathKey(destination) ? 'drop-area' : ''}`} role="tree" aria-label="Folder tree" onKeyDown={deleteKey} {...dropProps(destination)}>
@@ -299,6 +331,6 @@ export default function FilesRail() {
       <div className="file-transfer-status" aria-live="polite">{error && <p className="desk-error-inline">{error}</p>}{status && <p>{status}</p>}<small title={destination}>{copying ? 'Transferring files…' : `Drag to move · ${isMac ? '⌘⌫' : 'Delete'} to ${trashName}`}</small></div>
       <footer><button onClick={() => navigate(repo)}>MR-MAK root</button></footer>
     </div>}
-    <div className="files-rail">{(['files', 'skills', 'mcp', 'settings'] as const).map(name => <button key={name} className={`rail-tool ${open && panel === name ? 'active' : ''}`} onClick={() => showPanel(name)} title={name === 'mcp' ? 'MCP' : name[0].toUpperCase() + name.slice(1)} aria-label={`Toggle ${name}`} aria-pressed={open && panel === name}><Icon name={name === 'files' ? 'folder' : name} size={18} /><span>{name === 'mcp' ? 'MCP' : name}</span></button>)}<button className="rail-tool" title="Workspace help" aria-label="Open Workspace help" onClick={() => api<Preview>('/preview?path=workspace%2F_shared%2Fhelp.md').then(setPreview).catch(reportError)}><Icon name="help" size={18} /><span>Help</span></button><div className="rail-spacer" /><button className="desk-icon" title="Show Chats" onClick={() => windowAction('chats')}><Icon name="chats" size={18} /></button></div>
+    <div className="files-rail"><OpenMarkdown />{(['files', 'skills', 'mcp', 'settings'] as const).map(name => <button key={name} className={`rail-tool ${open && panel === name ? 'active' : ''}`} onClick={() => showPanel(name)} title={name === 'mcp' ? 'MCP' : name[0].toUpperCase() + name.slice(1)} aria-label={`Toggle ${name}`} aria-pressed={open && panel === name}><Icon name={name === 'files' ? 'folder' : name} size={18} /><span>{name === 'mcp' ? 'MCP' : name}</span></button>)}<button className="rail-tool" title="Workspace help" aria-label="Open Workspace help" onClick={() => api<Preview>('/preview?path=workspace%2F_shared%2Fhelp.md').then(setPreview).catch(reportError)}><Icon name="help" size={18} /><span>Help</span></button><div className="rail-spacer" /><button className="desk-icon" title="Show Chats" onClick={() => windowAction('chats')}><Icon name="chats" size={18} /></button></div>
   </aside>
 }

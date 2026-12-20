@@ -83,12 +83,16 @@ export default function TerminalPane({ id, agent, fontSize, appearance, optionMe
     if (!host.current) return
     // Files are shown in their folder; the path may be relative to the chat folder.
     const revealPath = (path: string) => { api('/reveal', { path, sessionId: id }).catch(reportError) }
+    const openPath = (path: string) => {
+      if (/\.md$/i.test(path)) api('/preview/show', { path, sessionId: id }).catch(reportError)
+      else revealPath(path)
+    }
     const openLink = (event: MouseEvent, text: string) => {
       event.preventDefault()
       try {
         const url = new URL(text), file = fileUrlPath(url)
         if (url.protocol === 'https:' || url.protocol === 'http:') openWebLink(url.href, event.ctrlKey || event.metaKey)
-        else if (file) revealPath(file)
+        else if (file) openPath(file)
       } catch { /* Invalid terminal text is not a web link. */ }
     }
     // Automatic focus leaves a text field the person is typing in elsewhere, such as a tab rename.
@@ -111,7 +115,7 @@ export default function TerminalPane({ id, agent, fontSize, appearance, optionMe
     })
     const fit = new FitAddon(); terminal.loadAddon(fit); terminal.loadAddon(new WebLinksAddon(openLink)); terminal.open(host.current)
     const checkPaths = pathChecker(paths => api<{ found: PathKinds }>('/paths/check', { sessionId: id, paths }).then(result => result.found))
-    const pathLinks = terminal.registerLinkProvider(terminalPathLinks(terminal, checkPaths, revealPath))
+    const pathLinks = terminal.registerLinkProvider(terminalPathLinks(terminal, checkPaths, openPath))
     // Agent chats show a folder icon after each existing path on screen.
     const pathIcons = agent === 'shell' ? null : terminalPathIcons(terminal, checkPaths, revealPath)
     let iconTimer = 0

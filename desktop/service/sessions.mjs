@@ -114,7 +114,7 @@ export class Sessions extends EventEmitter {
     // Open windows immediately; restore their terminals in the background.
     for (const session of this.items.values()) {
       if (this.closed) return;
-      if (!session.open) continue;
+      if (!session.open || session.replacing) continue;
       try { await this.resume(session.id); }
       catch (error) { session.restoreError = error.message; session.status = 'stopped'; this.changed(session); }
     }
@@ -131,6 +131,21 @@ export class Sessions extends EventEmitter {
     this.emit('session', publicSession(session));
   }
 
+  // Only launch settings belong to a fresh conversation. Keep the previous
+  // terminal, native history, preview and request state on their original ID.
+  freshSession(options, { resumeId, initialPrompt } = {}) {
+    const { agent, name, cwd, effort, model, group, cols, rows, tabOrder, tabColor = null, pinned = false, projectGroup } = options;
+    const now = new Date().toISOString();
+    return this.make({
+      id: randomUUID(), agent, name, cwd, bypass: options.bypass === true, effort, model,
+      group, projectGroup, tabOrder, tabColor, pinned, createdAt: now, updatedAt: now,
+      status: 'starting', nativeId: resumeId || (isClaude(agent) ? randomUUID() : null),
+      open: true, preview: '', hasConversation: !!resumeId || !!initialPrompt, restoreError: null,
+      attention: false, lastInputAt: null, lastOutputAt: null,
+      cols: Math.min(500, Math.max(20, cols || 90)), rows: Math.min(200, Math.max(5, rows || 32)),
+    });
+  }
+
   async create(options) {
     if (this.closed) throw new Error('Mr. Свин is shutting down');
     if (this.active().length >= 80) throw new Error('Close a tab before opening another (80 open tab limit). Closed chats remain in History.');
@@ -140,18 +155,14 @@ export class Sessions extends EventEmitter {
     if (options.effort && !workerEfforts.includes(options.effort)) throw new Error('Reasoning effort must be medium, high, xhigh or max.');
     const cwd = await workingFolder(options.cwd || this.repo);
     if (!(await stat(cwd)).isDirectory()) throw new Error('Working folder must be a directory');
-    const now = new Date().toISOString();
     // The model and effort last chosen in this folder's chat footer, unless the caller chose.
     const remembered = await rememberedChoice(this.stateDir, cwd, agent).catch(() => ({}));
-    const session = this.make({
-      id: randomUUID(), agent, name: englishTitle(options.name, `Conversation ${this.items.size + 1}`),
+    const session = this.freshSession({
+      agent, name: englishTitle(options.name, `Conversation ${this.items.size + 1}`),
       tabOrder: Math.max(-1, ...this.list().map(item => item.tabOrder)) + 1,
-      cwd, bypass: options.bypass === true, createdAt: now, lastInputAt: null, lastOutputAt: null,
+      cwd, bypass: options.bypass, cols: options.cols, rows: options.rows,
       effort: options.effort || remembered.effort, model: options.model === '' ? undefined : model ?? remembered.model, group: groupLabel(options.group),
-      status: 'starting', nativeId: options.resumeId || (isClaude(agent) ? randomUUID() : null),
-      open: true, pinned: false, updatedAt: now, preview: '', hasConversation: !!options.resumeId || !!options.initialPrompt, restoreError: null,
-      attention: false, cols: Math.min(500, Math.max(20, options.cols || 90)), rows: Math.min(200, Math.max(5, options.rows || 32)),
-    });
+    }, options);
     this.items.set(session.id, session);
     await this.hydrate(session);
     // A first message and its readable folder apply to this launch only, never to a resume.
@@ -160,6 +171,36 @@ export class Sessions extends EventEmitter {
     catch (error) { this.items.delete(session.id); session.terminal.dispose(); throw error; }
     await this.persist();
     return publicSession(session);
+  }
+
+  async newConversation(id) {
+    const previous = this.get(id);
+    if (this.closed || !previous.open || previous.agent === 'shell' || !['stopped', 'exited'].includes(previous.status)
+      || previous.process || previous.stopping || previous.resuming || previous.replacing) {
+      throw Object.assign(new Error('Choose an open, disconnected agent chat.'), { status: 409 });
+    }
+    previous.replacing = true;
+    try {
+      if (!(await stat(previous.cwd)).isDirectory()) throw new Error('Working folder must be a directory');
+      const session = this.freshSession(previous);
+      // Stage outside the list so autosave cannot record a second open tab
+      // while the CLI is starting. A failed launch leaves Reconnect usable.
+      try {
+        await this.hydrate(session);
+        await this.launch(session);
+      } catch (error) {
+        clearTimeout(session.outputTimer);
+        session.terminal?.dispose();
+        throw error;
+      }
+      this.items.set(session.id, session);
+      previous.open = false;
+      this.changed(session);
+      this.emit('replaced', { id, sessionId: session.id });
+      this.changed(previous);
+      await this.persist();
+      return publicSession(session);
+    } finally { previous.replacing = false; }
   }
 
   async importConversation({ agent, nativeId, name, cwd, pinned = false, bypass = false, group = null }) {
@@ -270,7 +311,7 @@ export class Sessions extends EventEmitter {
         }
       }).catch(() => {});
     });
-    this.changed(session);
+    if (this.items.has(session.id)) this.changed(session);
     // Discovery is read-only, and only accepts an unambiguous native session.
     this.beginDiscovery(session);
     if (session.agent === 'antigravity') {
@@ -771,8 +812,13 @@ export class Sessions extends EventEmitter {
   }
   async resume(id, nativeId) {
     nativeConversationId(nativeId);
-    if (this.closed) throw new Error('Mr. Свин is shutting down');
     const session = this.get(id);
+    if (session.replacing) throw Object.assign(new Error('A new conversation is starting.'), { status: 409 });
+    session.resuming ??= this.resumeSession(session, nativeId).finally(() => { session.resuming = null; });
+    return session.resuming;
+  }
+  async resumeSession(session, nativeId) {
+    if (this.closed) throw new Error('Mr. Свин is shutting down');
     if (session.stopping) await session.stopping;
     if (session.process) return publicSession(session);
     if (!session.open && this.active().length >= 80) throw new Error('Close a tab before opening another.');
@@ -790,11 +836,7 @@ export class Sessions extends EventEmitter {
     const nativeWatch = await this.nativeBoundary(session, resumeId);
     if (session.process) return publicSession(session);
     session.open = true; session.updatedAt = new Date().toISOString();
-    if (session.launching) await session.launching;
-    else {
-      session.launching = this.launch(session, resumeId, nativeWatch);
-      try { await session.launching; } finally { session.launching = null; }
-    }
+    await this.launch(session, resumeId, nativeWatch);
     await this.persist();
     return publicSession(session);
   }
@@ -802,6 +844,7 @@ export class Sessions extends EventEmitter {
     const session = this.get(id);
     // Capture an ID even if the user closes before background discovery runs.
     await this.recoverNative(session);
+    if (session.replacing) throw Object.assign(new Error('A new conversation is starting.'), { status: 409 });
     session.open = false; session.updatedAt = new Date().toISOString();
     if (session.process && !session.stopping) {
       const proc = session.process;

@@ -10,6 +10,12 @@ Keep authored content in English unless the user explicitly requests another
 language. Put related iterations in an existing card rather than creating
 several cards for one task. Do not reorganize unrelated projects.
 
+For a Markdown page, write the .md directly in the card folder. From the
+repository root run `node scripts/workspace-markdown.mjs` as shown in the
+workflow's "Markdown as a page" section. Use it for standalone cards, new
+tabs and revisions. No HTML wrapper or viewer field is needed. Verify the
+returned step, then give the owner a clickable file link in chat.
+
 For a gallery or research page that the owner wants to edit directly, use the
 versioned `.card.json` format in [editable cards](../../../docs/editable-cards.md).
 Register its step with `viewer: "card"`. Keep stable entry IDs, relative local

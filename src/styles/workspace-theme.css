@@ -32,13 +32,7 @@ html[data-workspace-theme] .report-document,html[data-workspace-theme] .report-d
 html[data-workspace-theme] .markdown-document,html[data-workspace-theme] .markdown-reader,
 html[data-workspace-theme] .markdown-editor,html[data-workspace-theme] .file-preview,
 html[data-workspace-theme] .desktop-boot{background:var(--surface-solid);color:var(--text)}
-html[data-workspace-theme] .mak-markdown{color:var(--text)}
-html[data-workspace-theme] .mak-markdown :is(h1,h2,h3,h4,th,strong){color:var(--text-bright);border-color:var(--hairline-strong)}
-html[data-workspace-theme] .mak-markdown a,html[data-workspace-theme] .report-error a{color:var(--pink)}
-html[data-workspace-theme] .mak-markdown :is(pre,code,th){background:var(--surface-2);border-color:var(--hairline-strong)}
-html[data-workspace-theme] .mak-markdown pre code{background:none}
-html[data-workspace-theme] .mak-markdown :is(td,hr){border-color:var(--hairline-strong)}
-html[data-workspace-theme] .mak-markdown blockquote{color:var(--text-dim);background:var(--pink-dim);border-color:var(--pink)}
+html[data-workspace-theme] .report-error a{color:var(--pink)}
 html[data-workspace-theme] .report-loading,html[data-workspace-theme] .report-error,
 html[data-workspace-theme] .document-status{color:var(--text-dim)}
 html[data-workspace-theme] .report-error-actions button{background:var(--surface-2);color:var(--text);border-color:var(--hairline-strong)}
