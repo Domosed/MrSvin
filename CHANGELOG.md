@@ -4,6 +4,7 @@
 
 - Open Markdown files from chat messages and terminals in Workspace. Markdown pages support code highlighting, checklists, tables and links to headings.
 - Start a new conversation in a disconnected agent tab while keeping the previous entry in History. Reconnect still tries the original conversation.
+- Switching back to a Claude Code chat no longer leaves doubled or overlapping text in its fullscreen terminal. The restored screen now includes all output it is numbered for, and the tab makes Claude Code repaint the whole screen once. See patch 22.
 - Both Windows taskbar buttons show agent activity, unread answers and requests for input, including Codex approvals.
 - A Usage button next to New chat shows the current 5-hour session and weekly limits of a Claude Pro or Max plan and of a ChatGPT plan used by Codex, with reset times and links to claude.ai and chatgpt.com. Claude chats started or resumed in Mr. Mak record these limits through a Claude Code status line, so values appear after Claude's first reply. A status line you configured yourself is left unchanged. Codex limits are read from the session files Codex already keeps, including chats started outside Mr. Mak.
 - When a Claude or Codex limit that was at least 80% used resets, Mr. Mak shows a desktop notification once.

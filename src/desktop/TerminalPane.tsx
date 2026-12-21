@@ -159,10 +159,26 @@ export default function TerminalPane({ id, agent, fontSize, appearance, optionMe
       else if (text !== null) navigator.clipboard.writeText(text).catch(reportError)
       return true
     })
+    let repaintTimer = 0
     const resize = () => {
       if (!host.current?.clientWidth || !host.current?.clientHeight) return
       fit.fit()
+      // A real size also ends a pending repaint below.
+      clearTimeout(repaintTimer); repaintTimer = 0
       sendEvent({ type: 'resize', id, cols: terminal.cols, rows: terminal.rows })
+    }
+    // A fullscreen CLI such as Claude Code redraws only the cells that changed and trusts
+    // that the screen still shows its last frame. A restored screen can differ from it, and
+    // every later frame then draws over stale text. A resize makes it clear the screen and
+    // repaint everything: fit already causes one when the size changed, otherwise change the
+    // height for a moment. Unix merges two quick SIGWINCH signals into one that reports the
+    // unchanged size, so the real size follows after a pause.
+    const repaint = (cols: number, rows: number) => {
+      if (terminal.buffer.active.type !== 'alternate' || terminal.cols !== cols || terminal.rows !== rows) return
+      if (!host.current?.clientWidth || !host.current?.clientHeight) return
+      clearTimeout(repaintTimer)
+      sendEvent({ type: 'resize', id, cols, rows: rows > 5 ? rows - 1 : rows + 1 })
+      repaintTimer = window.setTimeout(() => { repaintTimer = 0; sendEvent({ type: 'resize', id, cols: terminal.cols, rows: terminal.rows }) }, 120)
     }
     const subscribe = () => { ready = false; queued = []; sendEvent({ type: 'subscribe', id, additive: true }) }
     const off = onServiceEvent(event => {
@@ -174,10 +190,11 @@ export default function TerminalPane({ id, agent, fontSize, appearance, optionMe
         pathIcons?.clear()
         terminal.reset()
         terminal.resize(event.session.cols, event.session.rows)
+        const { cols, rows } = event.session
         terminal.write(event.data || '', () => {
           ready = true
           for (const chunk of queued) if (chunk.sequence > sequence) { terminal.write(chunk.data); sequence = chunk.sequence }
-          queued = []; resize(); focusIdle()
+          queued = []; resize(); repaint(cols, rows); focusIdle()
         })
       }
       if (event.type === 'output' && event.id === id) {
@@ -260,6 +277,8 @@ export default function TerminalPane({ id, agent, fontSize, appearance, optionMe
     const focus = () => focusIdle()
     window.addEventListener('focus', focus)
     return () => {
+      // A tab closed mid-repaint must not leave the CLI one row short.
+      if (repaintTimer) { clearTimeout(repaintTimer); sendEvent({ type: 'resize', id, cols: terminal.cols, rows: terminal.rows }) }
       off(); input.dispose(); written.dispose(); clearTimeout(footerTimer); clipboard.dispose(); pathLinks.dispose(); dropCopy(); observer.disconnect()
       scrolled.dispose(); resized.dispose(); clearTimeout(iconTimer); pathIcons?.dispose()
       element.removeEventListener('pointerdown', selectionStart, true); element.removeEventListener('pointerup', selectionEnd, true); element.removeEventListener('keydown', copyGesture, true)

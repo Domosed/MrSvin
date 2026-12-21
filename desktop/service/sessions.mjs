@@ -269,16 +269,7 @@ export class Sessions extends EventEmitter {
     session.restoreError = null;
     session.exitCode = null;
     session.startedAt = Date.now();
-    proc.onData(data => {
-      session.lastOutputAt = new Date().toISOString();
-      session.terminal.write(data);
-      session.pendingOutput += data;
-      // Batch bursts for xterm; never let one high-output terminal flood the UI.
-      if (!session.outputTimer) session.outputTimer = setTimeout(() => this.flushOutput(session), 16);
-      // BEL is also used by terminal protocols (for example OSC titles). It is
-      // not evidence of an agent finishing, or of a prompt that needs attention.
-      this.dirty = true;
-    });
+    proc.onData(data => this.receiveOutput(session, data));
     proc.onExit(({ exitCode }) => {
       this.flushOutput(session);
       session.process = null;
@@ -471,6 +462,32 @@ export class Sessions extends EventEmitter {
     }).catch(() => {});
   }
 
+  receiveOutput(session, data) {
+    session.lastOutputAt = new Date().toISOString();
+    session.received = (session.received || 0) + 1;
+    session.terminal.write(data);
+    session.pendingOutput += data;
+    // Batch bursts for xterm; never let one high-output terminal flood the UI.
+    if (!session.outputTimer) session.outputTimer = setTimeout(() => this.flushOutput(session), 16);
+    // BEL is also used by terminal protocols (for example OSC titles). It is
+    // not evidence of an agent finishing, or of a prompt that needs attention.
+    this.dirty = true;
+  }
+
+  // xterm parses in time slices, and output that arrives during a slice is queued
+  // behind an empty drain write. Its callback can fire before that output is parsed,
+  // while flushOutput already numbers it. A snapshot would then carry a sequence for
+  // output it does not show, the attached tab would skip it, and a fullscreen CLI that
+  // redraws only changed cells would draw over the stale screen. Drain until nothing
+  // new arrived during the wait; the bound keeps a flooding CLI from stalling a tab.
+  async parsed(session) {
+    for (let pass = 0; pass < 50; pass++) {
+      const received = session.received || 0;
+      await new Promise(resolve => session.terminal.write('', resolve));
+      if ((session.received || 0) === received) return;
+    }
+  }
+
   flushOutput(session) {
     clearTimeout(session.outputTimer);
     session.outputTimer = null;
@@ -489,7 +506,7 @@ export class Sessions extends EventEmitter {
     const session = this.get(id);
     await this.hydrate(session);
     // Drain xterm's asynchronous parser before serializing the current screen.
-    await new Promise(resolve => session.terminal.write('', resolve));
+    await this.parsed(session);
     this.flushOutput(session);
     return { session: publicSession(session), sequence: session.sequence, data: session.serializer.serialize({ scrollback: 1500 }) };
   }
@@ -894,7 +911,7 @@ export class Sessions extends EventEmitter {
       for (const session of this.items.values()) {
         if (!session.terminal) continue;
         try {
-          await new Promise(resolve => session.terminal.write('', resolve));
+          await this.parsed(session);
           const data = session.serializer.serialize({ scrollback: 1500 });
           if (data === session.savedScreen) continue;
           await saveJson(path.join(this.stateDir, `screen-${session.id}.json`), { data });

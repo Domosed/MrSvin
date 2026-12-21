@@ -66,3 +66,32 @@ test('saved session screens retain the fullscreen mouse protocol after service r
     assert.equal(sessions.get('claude-sgr').terminal.buffer.active.type, 'alternate');
   } finally { await sessions.close(); }
 });
+
+test('a snapshot taken while output is still being parsed does not hide that output from the attached tab', async () => {
+  const repo = await mkdtemp(path.join(os.tmpdir(), 'mrmak-snapshot-'));
+  const sessions = await new Sessions(repo, path.join(repo, 'state')).init();
+  const replay = create();
+  try {
+    const session = sessions.make({ id: 'claude-burst', agent: 'claude', name: 'Burst', open: true, cols: 80, rows: 24 });
+    sessions.items.set(session.id, session); await sessions.hydrate(session);
+    // xterm parses in slices. A paused handler stands in for a slice boundary: the
+    // second chunk arrives after the snapshot started draining and is only half parsed
+    // when the drain callback fires.
+    const pause = () => new Promise(resolve => setTimeout(() => resolve(true), 30));
+    session.terminal.parser.registerCsiHandler({ final: 'z' }, params => {
+      if (params[0] === 1) sessions.receiveOutput(session, 'X\x1b[2zY');
+      return pause();
+    });
+    const outputs = [];
+    sessions.on('output', output => { if (output.id === session.id) outputs.push(output); });
+    sessions.receiveOutput(session, '\x1b[?1049h\x1b[HA\x1b[1zB');
+    const snap = await sessions.snapshot(session.id);
+    await write(replay.terminal, snap.data);
+    await write(session.terminal, '');
+    sessions.flushOutput(session);
+    for (const output of outputs) if (output.sequence > snap.sequence) await write(replay.terminal, output.data);
+    const line = terminal => terminal.buffer.active.getLine(0).translateToString(true);
+    assert.equal(line(session.terminal), 'ABXY');
+    assert.equal(line(replay.terminal), 'ABXY');
+  } finally { replay.terminal.dispose(); await sessions.close(); }
+});

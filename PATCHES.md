@@ -336,6 +336,31 @@ Reconnect. A failed launch leaves the original tab open. The service tests in
 `new-conversation.test.mjs` cover fresh IDs, duplicate requests and saved state.
 The `new-conversation-ui.mjs` browser test covers both views and split panes.
 
+## 22. Clean Claude Code screen after a tab switch
+
+Returning to a chat tab rebuilds its terminal from the service's snapshot and
+then appends only newer numbered output. Claude Code's fullscreen renderer
+redraws only changed cells, so any mismatch stayed on screen as doubled lines
+or leftovers of old text.
+
+- `desktop/service/sessions.mjs`: `proc.onData` calls `receiveOutput(session,
+  data)`, which also counts `session.received`. `parsed(session)` drains
+  xterm's write queue until nothing arrived during the wait (at most 50
+  passes). `snapshot()` and the screen loop in `persist()` use it. Before, a
+  drain callback could fire while later output was still unparsed;
+  `flushOutput` had already numbered it, so the tab skipped it.
+- `src/desktop/TerminalPane.tsx`: after a snapshot on the alternate screen at
+  an unchanged size, `repaint()` sends a height one row smaller and, 120 ms
+  later, the real size. Each resize makes Claude Code clear the screen and
+  repaint fully. The pause matters on Unix, where two quick SIGWINCH signals
+  merge into one that reports the unchanged size. A real resize cancels the
+  pending step; closing the tab sends the real size at once. Codex runs inline
+  and is not affected.
+
+Test: the last test in `terminal-snapshot.test.mjs` fails without the
+`sessions.mjs` part. In the app, switch between Claude tabs a few times, also
+while Claude writes; text must not double.
+
 ## Checks and source-only build limits
 
 Run the checks listed in the README. `desktop:test:patches:ui` includes the
