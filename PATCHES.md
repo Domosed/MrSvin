@@ -30,6 +30,11 @@ Test: `header-usage-ui.mjs`.
   the rollout folder. The open Codex chats' IDs (`CodexUsage.threads`, set in
   `server.mjs`) add their folders, so a chat that continues a thread started
   more than a week ago reports the current limits.
+- All Claude chats write one file, and an idle chat redraws its status line with
+  the limits of its own last reply. `record` in `claude-statusline.mjs` keeps a
+  saved window over an older one, over a lower percentage in the same window
+  and, until it expires, over missing data. After an early reset by Anthropic or
+  a change of account, the old figure can stay until its window ends.
 
 Tests: `usage.test.mjs`, `claude-usage.test.mjs`, `codex-usage.test.mjs` and `ui.mjs`.
 Usage becomes available only after the CLI has recorded it. A missing status
@@ -431,12 +436,12 @@ older versions.
 With usage in the Windows tray, each agent selected in **Usage → Show
 providers** has its own icon: its mark inside a ring that shows what is left.
 
-- The ring follows the 5-hour limit. The weekly limit takes over at 15% or less
-  if it is also the tighter one, the threshold at which Chats shows the week in
-  its header. A plan without a 5-hour limit shows the week.
+- The ring and its tooltip show the 5-hour limit only. The weekly limit was
+  removed from the tray at the owner's request (2026-12-22); it stays in the
+  Usage panel and the Chats header. A plan without a 5-hour limit has no icon.
 - Green from 50% left, yellow from 20%, red below.
-- The tooltip lists both limits and their reset times. A left click opens
-  Chats, a right click opens the usual menu.
+- The tooltip includes the reset time. A left click opens Chats, a right click
+  opens the usual menu.
 - An agent with more than 90% left has no icon. The nose returns when no agent
   has one, also without usage data, so the app never disappears from the tray.
 

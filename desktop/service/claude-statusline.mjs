@@ -22,12 +22,25 @@ function save(target, value, stamp = true) {
   try { renameSync(temp, target); } catch { try { unlinkSync(temp); } catch { /* Already gone. */ } }
 }
 
+// An idle chat redraws its status line with the limits of its own last reply, so
+// its figures may be older than the ones another chat has already recorded.
+function outdated(name, value, previous) {
+  if (!Number.isFinite(previous?.usedPercentage) || !Number.isFinite(previous?.resetsAt)) return false;
+  if (!value) return previous.resetsAt * 1000 > Date.now();
+  if (value.resetsAt !== previous.resetsAt) return value.resetsAt < previous.resetsAt;
+  // Use only grows within a window; a raised spend limit lowers its percentage.
+  return name !== 'spendLimit' && value.usedPercentage < previous.usedPercentage;
+}
+
 function record(usage) {
-  const previous = read(file);
-  const same = previous && ['fiveHour', 'sevenDay', 'spendLimit'].every(name => JSON.stringify(previous[name] ?? null) === JSON.stringify(usage[name]));
+  const previous = read(file), names = ['fiveHour', 'sevenDay', 'spendLimit'];
+  const kept = names.filter(name => outdated(name, usage[name], previous?.[name]));
+  const next = Object.fromEntries(names.map(name => [name, kept.includes(name) ? previous[name] : usage[name]]));
+  const same = previous && names.every(name => JSON.stringify(previous[name] ?? null) === JSON.stringify(next[name]));
   // Every Claude chat reports the same account limits; skip redundant writes.
-  if (same && Date.now() - Date.parse(previous.updatedAt) < 60000) return;
-  save(file, usage);
+  // Outdated figures do not renew the time of the update either.
+  if (same && (kept.length || Date.now() - Date.parse(previous.updatedAt) < 60000)) return;
+  save(file, next);
 }
 
 // <state>/claude-usage.json keeps its chats' windows in <state>/claude-context/<session id>.json.

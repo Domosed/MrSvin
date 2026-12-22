@@ -7,14 +7,12 @@ const limit = (usedPercentage, minutes = 60) => ({ usedPercentage, resetsAt: at(
 const usage = (fiveHour, sevenDay = null) => ({ available: true, fiveHour, sevenDay });
 const agent = (id, label = id, available = true) => ({ id, label, available });
 
-test('the ring follows the 5-hour limit until the week runs low', () => {
+test('the ring and its tooltip show the 5-hour limit and never the week', () => {
   const item = trayItem('claude', 'Claude', usage(limit(8), limit(22, 3000)), now);
   assert.equal(item.left, 92);
-  assert.match(item.title, /^Claude · 5 ч: 92%, сброс \d\d:\d\d · неделя: 78%, сброс .+\d\d:\d\d$/);
-  assert.equal(trayItem('claude', 'Claude', usage(limit(8), limit(84)), now).left, 92); // 16% of the week left
-  assert.equal(trayItem('claude', 'Claude', usage(limit(8), limit(85)), now).left, 15);
-  assert.equal(trayItem('claude', 'Claude', usage(limit(95), limit(90)), now).left, 5); // the session is tighter
-  assert.equal(trayItem('codex', 'Codex', usage(null, limit(40)), now).left, 60); // a plan with a weekly limit only
+  assert.match(item.title, /^Claude · 5 ч: 92%, сброс \d\d:\d\d$/);
+  assert.equal(trayItem('claude', 'Claude', usage(limit(8), limit(99)), now).left, 92); // the week is almost used up
+  assert.equal(trayItem('codex', 'Codex', usage(null, limit(40)), now), null); // a plan with a weekly limit only
   assert.equal(trayItem('codex', 'Codex', usage(limit(99.6)), now).left, 0);
   assert.equal(trayItem('codex', 'Codex', usage(limit(130)), now).left, 0);
 });
@@ -31,7 +29,7 @@ test('a reset limit counts as full and missing or foreign data gives no icon', (
 
 test('Antigravity shows its most used group, and a passed reset time as full', () => {
   const bucket = (window, used, minutes) => ({ window, ...limit(used, minutes) });
-  const quota = { groups: [{ name: 'Gemini', buckets: [bucket('5h', 10), bucket('weekly', 30)] }, { name: 'Claude', buckets: [bucket('5h', 70), { label: 'Other', usedPercentage: 99, resetsAt: null }] }] };
+  const quota = { groups: [{ name: 'Gemini', buckets: [bucket('5h', 10), bucket('weekly', 95)] }, { name: 'Claude', buckets: [bucket('5h', 70), { label: 'Other', usedPercentage: 99, resetsAt: null }] }] };
   assert.equal(trayItem('antigravity', 'Antigravity', quota, now).left, 30);
   assert.equal(trayItem('antigravity', 'Antigravity', { groups: [{ name: 'Gemini', buckets: [bucket('5h', 70, -1)] }] }, now).left, 100);
   assert.equal(trayItem('antigravity', 'Antigravity', { groups: [], message: 'Sign in' }, now), null);
@@ -57,6 +55,8 @@ test('icons follow Show providers and hide while more than 90% is left', async (
   claude = usage(limit(0), limit(22)); codex = usage(limit(0), limit(38));
   assert.deepEqual(await ids(), []);
   claude = usage(limit(0), limit(90));
+  assert.deepEqual(await ids(), [], 'a low week brings no icon');
+  claude = usage(limit(90), limit(22));
   assert.deepEqual(await ids(), [['claude', 10]]);
   codex = Promise.reject(new Error('unreadable'));
   assert.deepEqual(await ids(), [['claude', 10]]);

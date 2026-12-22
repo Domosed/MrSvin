@@ -35,6 +35,30 @@ test('the status line records rate limits and prints a short summary', async () 
   await assert.rejects(stat(other));
 });
 
+test('a chat with outdated limits does not overwrite newer ones', async () => {
+  const file = path.join(await temp('claude-statusline-stale-'), 'claude-usage.json');
+  const now = Math.floor(Date.now() / 1000), session = now + 7200, week = now + 300000;
+  const window = (used_percentage, resets_at) => ({ used_percentage, resets_at });
+  const send = async rate_limits => {
+    assert.equal(statusLine(file, { rate_limits }).status, 0);
+    return JSON.parse(await readFile(file, 'utf8'));
+  };
+  const fresh = await send({ five_hour: window(60, session), seven_day: window(45, week) });
+  assert.deepEqual(await send({ five_hour: window(30, now - 3600), seven_day: window(40, week) }), fresh, 'an expired session and a lower week');
+  assert.deepEqual(await send({ seven_day: window(45, week) }), fresh, 'no session at all');
+  assert.deepEqual(await send({ five_hour: window(59, session), seven_day: window(45, week) }), fresh, 'a lower session');
+  // Each window is judged on its own.
+  const mixed = await send({ five_hour: window(30, now - 3600), seven_day: window(46, week) });
+  assert.deepEqual([mixed.fiveHour, mixed.sevenDay], [fresh.fiveHour, { usedPercentage: 46, resetsAt: week }]);
+  assert.equal((await send({ five_hour: window(61, session), seven_day: window(46, week) })).fiveHour.usedPercentage, 61);
+  // A new window starts low, and an expired one no longer blocks missing data.
+  assert.deepEqual((await send({ five_hour: window(2, session + 18000), seven_day: window(46, week) })).fiveHour, { usedPercentage: 2, resetsAt: session + 18000 });
+  await writeFile(file, JSON.stringify({ fiveHour: { usedPercentage: 60, resetsAt: now - 60 }, sevenDay: null, spendLimit: { usedPercentage: 90, resetsAt: week } }));
+  const later = await send({ seven_day: window(46, week), spend_limit: window(45, week) });
+  assert.equal(later.fiveHour, null);
+  assert.equal(later.spendLimit.usedPercentage, 45, 'a raised spend limit');
+});
+
 test('usage reads saved limits and marks windows that have already reset', async () => {
   const home = await temp('claude-usage-home-');
   const stateDir = path.join(home, 'state');
