@@ -23,7 +23,7 @@ service.sessions.items.set(session.id, session); await service.sessions.hydrate(
 session.process = { write() {}, resize() {}, kill() {} };
 const launches = [];
 service.sessions.launch = item => {
-  launches.push({ agent: item.agent, name: item.name });
+  launches.push({ agent: item.agent, name: item.name, bypass: item.bypass });
   item.status = 'running';
   item.process = { write() {}, resize() {}, kill() {} };
   service.sessions.changed(item);
@@ -129,10 +129,15 @@ try {
   await page.getByRole('button', { name: 'New chat', exact: true }).click();
   await nameInput.fill('New desktop chat');
   await page.mouse.click(10, 10);
+  // Bypass chosen for one chat applies to that chat only, never to the saved default.
+  await dialog.locator('.desk-check input').check();
   await dialog.getByRole('button', { name: 'Open chat', exact: true }).click();
   await dialog.waitFor({ state: 'detached' });
   await page.getByRole('tab', { name: /New desktop chat/ }).waitFor();
-  assert.deepEqual(launches, [{ agent: 'codex', name: 'New desktop chat' }]);
+  assert.deepEqual(launches, [{ agent: 'codex', name: 'New desktop chat', bypass: true }]);
+  const saved = (await (await fetch(`${service.origin}/api/bootstrap`, { headers: { Authorization: `Bearer ${service.token}` } })).json()).settings;
+  assert.equal(saved.defaultAgent, 'codex', 'the agent choice is still remembered');
+  assert.equal(saved.defaultBypass, false, 'a bypass chat does not turn bypass on for new chats');
   assert.deepEqual(errors, []);
   console.log(`New chat UI passed: context-based fresh-chat offer, day-long Later kept by the service, Not for this chat, name-first dialog, agent dropdown by mouse and keyboard, folded More options, backdrop keeps the draft, explicit close and normal creation. Screenshots: ${repo}`);
 } finally {

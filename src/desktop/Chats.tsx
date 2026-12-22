@@ -65,7 +65,9 @@ function NewChat({ close }: { close: () => void }) {
       const reasoning = effortAgents.includes(agent) ? effort : undefined
       const model = modelAgents.includes(agent) ? models[agent]?.trim() : undefined
       const session = await api<ChatSession>('/sessions', { agent, name: name.trim() || undefined, cwd, bypass, effort: reasoning, model, resumeId: resumeId.trim() || undefined, group: group || undefined })
-      await api('/settings', { defaultAgent: agent, defaultBypass: bypass, ...(reasoning && { defaultEffort: reasoning }), ...(model !== undefined && { defaultModels: { [agent]: model } }) })
+      // The bypass box applies to this chat only. The default for new chats, phone
+      // chats and Mr. Свин's own checks changes in Settings, never as a side effect.
+      await api('/settings', { defaultAgent: agent, ...(reasoning && { defaultEffort: reasoning }), ...(model !== undefined && { defaultModels: { [agent]: model } }) })
       selectChat(session.id); close()
     } catch (err) { setError(err instanceof Error ? err.message : String(err)); setBusy(false) }
   }

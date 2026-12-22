@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, stat } from 'node:fs/promises';
+import { appendFile, mkdtemp, mkdir, readdir, writeFile, readFile, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createService } from '../server.mjs';
-import { deleteNativeConversation } from '../native-delete.mjs';
+import { deleteNativeConversation, dropHistory } from '../native-delete.mjs';
 
 // Every deleted path lives in a temporary folder: the CLI homes are redirected
 // before anything is removed, the service gets a stub, and Codex is never started.
@@ -85,6 +85,21 @@ test('Codex deletion removes every confirmed rewind segment and the matching pro
     assert.deepEqual(await deleteNativeConversation(target, { runCodex }), { agent: 'codex', files: 0, prompts: 0 });
     for (const name of [primary, anotherPrimary, segment]) assert.equal(await exists(path.join(folder, name)), true, name);
   });
+});
+
+test('a prompt another chat appends while the history is filtered is kept', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'mrmak-history-race-')), file = path.join(home, 'history.jsonl');
+  const kept = { sessionId: other, display: 'kept' }, late = { sessionId: other, display: 'appended during the delete' };
+  await writeFile(file, jsonl([{ sessionId: id, display: 'remove' }, kept]));
+  const attempts = [];
+  const result = await dropHistory(file, record => record.sessionId === id, { beforeReplace: async attempt => {
+    attempts.push(attempt);
+    if (attempt === 0) await appendFile(file, jsonl([late]));
+  } });
+  assert.deepEqual(attempts, [0, 1], 'the changed file is filtered again');
+  assert.deepEqual(result.removed, [{ sessionId: id, display: 'remove' }]);
+  assert.equal(await readFile(file, 'utf8'), jsonl([kept, late]));
+  assert.deepEqual((await readdir(home)).sort(), ['history.jsonl'], 'no temporary file is left');
 });
 
 test('an ID that is not a session UUID never reaches the file system', async () => {

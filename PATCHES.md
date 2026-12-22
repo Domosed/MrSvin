@@ -361,6 +361,70 @@ Test: the last test in `terminal-snapshot.test.mjs` fails without the
 `sessions.mjs` part. In the app, switch between Claude tabs a few times, also
 while Claude writes; text must not double.
 
+## 23. New chat no longer changes the bypass default
+
+The New chat dialog used to send its bypass box to `/settings` as
+`defaultBypass`. One chat opened with bypass turned bypass on for every later
+chat, for chats a paired phone opens (`mobile.mjs` uses the default) and
+disabled Mr. Свин's own refusal to drive bypass chats (`server.mjs`,
+`execute`). The box now applies to that chat only; the default changes only in
+Settings → Bypass CLI permissions. Agent, effort and model are still
+remembered.
+
+- `src/desktop/Chats.tsx`: `launch()` no longer sends `defaultBypass`.
+
+Test: `new-chat-ui.mjs` (after `npm run build`) opens a chat with the box
+ticked; the launch has bypass, the saved default stays false.
+
+## 24. Deleting a CLI copy keeps other chats' history
+
+`dropHistory` in `desktop/service/native-delete.mjs` rewrote the shared
+`history.jsonl` of Claude Code or Codex in place. A prompt another open chat
+appended meanwhile was lost, and an interrupted write truncated the file. It
+now writes the filtered copy to a temporary file, re-reads the original just
+before replacing it, filters again if it changed (up to 8 rounds) and replaces
+it in one rename, retrying Windows sharing errors.
+
+Test: "a prompt another chat appends while the history is filtered is kept" in
+`history-delete.test.mjs`.
+
+## 25. A preview outside the repository opens only that file
+
+`Files.url()` in `desktop/service/files.mjs` gave a file outside the repository
+(or under a hidden folder such as `.claude`) an unauthenticated content grant
+for its whole parent folder until the app quit. Previewing a picture in
+`~/.ssh` exposed `id_rsa` to anyone holding that URL. Grants are now
+`{ root, only }`: pictures, video, audio, PDF and SVG get a single-file grant,
+and `content()` refuses any other path with it; the SVG redirect keeps the
+single file (`scopedGrant(..., exact)`). HTML and Markdown keep their folder for
+relative pictures and pages. `secretPart` also hides `id_rsa`/`id_ed25519`
+style keys, `credentials(.json)` and `*.pem`, `*.key`, `*.pfx`, `*.p12`,
+`*.ppk`, `*.kdbx` everywhere.
+
+Test: "a picture previewed outside the repository opens alone, never its
+folder" in `report-isolation.test.mjs`; `files-ui.mjs`.
+
+## 26. Wrong codes cannot cancel a phone pairing
+
+`MobileGateway.claim()` in `desktop/service/mobile.mjs` dropped the pairing
+after 10 wrong attempts from any source, so another device on the tailnet could
+keep the owner from pairing. Now only the typed 8-digit code locks after 10
+misses; the QR link's 32-byte token, which cannot be guessed, still connects
+until the pairing expires. The per-source rate limit is unchanged.
+
+Test: "pairing throttles each source independently and locks the code, not the
+QR link, after repeated guesses" in `mobile.test.mjs`; `mobile-ui.mjs`.
+
+## 27. Dependency security updates in the service
+
+`npm update ws cross-spawn` in `desktop/service`, lockfile only: `ws` 8.21.3 →
+8.23.4 (GHSA-37g9-w4hg-h9qr, memory exhaustion through pongs) and
+`cross-spawn` 7.0.6 → 7.1.2 under `@modelcontextprotocol/sdk`
+(GHSA-ghv9-86vm-4v8m and related Windows command-injection advisories).
+`npm audit --omit=dev` in `desktop/service` reports 0 vulnerabilities. After
+an upstream update, check it again and repeat the update if upstream still pins
+older versions.
+
 ## Checks and source-only build limits
 
 Run the checks listed in the README. `desktop:test:patches:ui` includes the

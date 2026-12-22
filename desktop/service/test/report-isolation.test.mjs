@@ -105,3 +105,43 @@ test('script-capable documents get an origin and an expiring grant for their own
     await assert.rejects(fetch(`${report.origin}/view/${report.token}/workspace/card/assets/data.json`));
   } finally { await service.close(); }
 });
+
+test('a picture previewed outside the repository opens alone, never its folder', async () => {
+  const base = await realpath(await mkdtemp(path.join(os.tmpdir(), 'mrmak-single-file-')));
+  const repo = path.join(base, 'repo'), outside = path.join(base, 'keys');
+  for (const folder of ['workspace', 'ui', 'notes']) await mkdir(path.join(repo, folder), { recursive: true });
+  await mkdir(outside);
+  await writeFile(path.join(repo, 'ui/index.html'), '<html>Fixture</html>');
+  await writeFile(path.join(repo, 'workspace/workspace.json'), '{"entities":[]}');
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+  await writeFile(path.join(outside, 'photo.png'), png);
+  await writeFile(path.join(outside, 'drawing.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+  await writeFile(path.join(outside, 'id_rsa'), 'PRIVATE KEY');
+  await writeFile(path.join(outside, 'notes.txt'), 'private notes');
+  await writeFile(path.join(outside, 'readme.md'), '![a](photo.png)');
+  await writeFile(path.join(repo, 'notes/server.pem'), 'PRIVATE KEY');
+  const service = await createService({ repo, uiDir: path.join(repo, 'ui') });
+  try {
+    const { files } = service;
+    const picture = new URL(files.url(path.join(outside, 'photo.png')));
+    const token = picture.pathname.split('/')[2];
+    assert.equal(token === files.repoGrant, false);
+    const own = await fetch(picture);
+    assert.equal(own.status, 200);
+    assert.deepEqual(Buffer.from(await own.arrayBuffer()), png);
+    for (const name of ['id_rsa', 'notes.txt', 'drawing.svg', 'readme.md']) assert.equal((await fetch(`${files.origin}/view/${token}/${name}`, { redirect: 'manual' })).status, 403, name);
+
+    // An SVG stays a single file after its redirect to an opaque document grant.
+    const first = await fetch(files.url(path.join(outside, 'drawing.svg')), { redirect: 'manual' });
+    assert.equal(first.status, 302);
+    const location = new URL(first.headers.get('location'), files.origin), svgToken = location.pathname.split('/')[2];
+    assert.equal((await fetch(location)).status, 200);
+    for (const name of ['photo.png', 'notes.txt']) assert.equal((await fetch(`${files.origin}/view/${svgToken}/${name}`)).status, 403, name);
+
+    // Markdown keeps its folder for relative pictures, but key files stay private there.
+    const markdown = new URL(files.url(path.join(outside, 'readme.md'))), folderToken = markdown.pathname.split('/')[2];
+    assert.equal((await fetch(`${files.origin}/view/${folderToken}/photo.png`)).status, 200);
+    assert.equal((await fetch(`${files.origin}/view/${folderToken}/id_rsa`)).status, 403);
+    assert.equal((await fetch(`${files.origin}/view/${files.repoGrant}/notes/server.pem`)).status, 403);
+  } finally { await service.close(); }
+});

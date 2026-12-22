@@ -41,7 +41,7 @@ async function fixture(t) {
   return { gateway, request, pair, repo, writes, id, session, closed };
 }
 
-test('pairing throttles each source independently and invalidates repeatedly guessed codes', async t => {
+test('pairing throttles each source independently and locks the code, not the QR link, after repeated guesses', async t => {
   const { gateway, request } = await fixture(t);
   for (let i = 0; i < 60; i++) gateway.rateLimit('peer-one');
   assert.throws(() => gateway.rateLimit('peer-one'), /Too many/);
@@ -52,8 +52,14 @@ test('pairing throttles each source independently and invalidates repeatedly gue
   assert.equal(gateway.source({ socket: { remoteAddress: '127.0.0.1' }, headers: { 'x-forwarded-for': '100.64.0.2, 100.64.0.3' } }), '127.0.0.1');
   const qr = await gateway.newPairing();
   for (let i = 0; i < 10; i++) assert.throws(() => gateway.claim({ token: 'wrong' }, 'peer-two'), /expired/);
-  assert.equal(gateway.pairing, null);
+  // Even the right code is refused now, so guessing has ended for this pairing...
+  assert.throws(() => gateway.claim({ token: qr.code }, 'peer-two'), /Too many wrong codes/);
+  // ...but another tailnet device cannot cancel it: the QR link still connects.
+  assert.ok(gateway.claim({ token: new URL(qr.url).hash.slice(6) }, 'peer-three').claim);
+  assert.equal(gateway.pairing, null, 'a used QR code is spent');
   assert.throws(() => gateway.claim({ token: new URL(qr.url).hash.slice(6) }, 'peer-three'), /expired/);
+  const typed = await gateway.newPairing();
+  assert.ok(gateway.claim({ token: typed.code }, 'peer-two').claim, 'the right code works before any wrong guess');
   const fresh = await gateway.newPairing(), pending = gateway.claim({ token: new URL(fresh.url).hash.slice(6) }, 'peer-three');
   for (let i = 0; i < 10; i++) assert.equal((await request('/pair/finish', { ...pending, claim: 'wrong' })).status, 403);
   assert.equal(gateway.pending.has(pending.id), false);

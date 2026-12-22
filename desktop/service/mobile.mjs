@@ -131,9 +131,16 @@ export class MobileGateway {
   }
   claim(data, source = 'local') {
     this.rateLimit(source);
-    if (typeof data.token !== 'string' || data.token.length > 100 || !this.pairing || this.pairing.expires < Date.now() || !(equalSecret(this.pairing.hash, digest(data.token)) || equalSecret(this.pairing.codeHash, digest(data.token)))) {
-      if (this.pairing && (this.pairing.failures = (this.pairing.failures || 0) + 1) >= 10) { this.pairing = null; this.notify(); }
-      fail('This QR code has expired or was already used. Create a new one in Chats.', 403);
+    const token = typeof data.token === 'string' && data.token.length <= 100 ? data.token : null;
+    const live = !!token && !!this.pairing && this.pairing.expires >= Date.now();
+    // The QR link carries a 32-byte secret that cannot be guessed, so it keeps
+    // working after wrong codes. Only the typed 8-digit code locks after 10
+    // misses, which no other tailnet device can then use to cancel the pairing.
+    const byLink = live && equalSecret(this.pairing.hash, digest(token));
+    const codeOpen = live && (this.pairing.failures || 0) < 10;
+    if (!byLink && !(codeOpen && equalSecret(this.pairing.codeHash, digest(token)))) {
+      if (live) this.pairing.failures = (this.pairing.failures || 0) + 1;
+      fail(live && !codeOpen ? 'Too many wrong codes. Scan the QR code, or create a new one in Chats.' : 'This QR code has expired or was already used. Create a new one in Chats.', 403);
     }
     if (this.state.devices.filter(item => this.validDevice(item)).length >= 8) fail('Disconnect an old device before adding another.');
     this.pairing = null;

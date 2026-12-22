@@ -18,7 +18,10 @@ const mime = {
 // WebView2 and WebKitGTK may not, so they keep the "Open in its application" card.
 if (isMacOS) Object.assign(mime, { '.mov': 'video/quicktime', '.heic': 'image/heic', '.heif': 'image/heif' });
 const textExtensions = new Set(['.txt', '.md', '.json', '.js', '.mjs', '.ts', '.tsx', '.jsx', '.css', '.py', '.rs', '.toml', '.yaml', '.yml', '.csv', '.log', '.xml', '.ini', '.ps1', '.cmd', '.sh', '.gitignore']);
-const secretPart = value => value.startsWith('.') || /^(node_modules|target|oauth_.*\.json|.*_secret.*\.json|tokens?\.json|auth\.json)$/i.test(value);
+// Names that hold keys or credentials are never served, also inside a folder opened for a report.
+const secretPart = value => value.startsWith('.') || /^(node_modules|target|oauth_.*\.json|.*_secret.*\.json|tokens?\.json|auth\.json|credentials(\.json)?|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|.*\.(pem|key|pfx|p12|ppk|kdbx))$/i.test(value);
+// HTML and Markdown load pictures and pages next to them, so their preview opens their folder.
+const folderDocument = /\.(html?|md)$/i;
 const SCOPED_GRANT_MS = 12 * 60 * 60 * 1000;
 const sharedReportFile = relative => /^workspace\/_shared\/(report\.(css|js)|examples\.css)$/.test(relative);
 const encodePath = relative => relative.split('/').map(encodeURIComponent).join('/');
@@ -45,10 +48,12 @@ export async function serveFile(request, response, file, info, headers = {}) {
 
 export class Files {
   constructor(repo) { this.repo = repo; this.grants = new Map(); this.scoped = new Map(); this.sites = new Map(); this.repoGrant = this.grant(repo); this.writes = Promise.resolve(); }
-  scopedGrant(root, relative) {
+  scopedGrant(root, relative, exact = false) {
     const folder = relative.split('/').slice(0, -1);
     // A report can use its own card and the shared chrome, never the whole repository.
-    const prefix = root === this.repo && folder[0] === 'workspace' && folder.length > 1 ? `workspace/${folder[1]}/`
+    // A file previewed on its own (exact) stays a single file after the redirect.
+    const prefix = exact ? relative
+      : root === this.repo && folder[0] === 'workspace' && folder.length > 1 ? `workspace/${folder[1]}/`
       : root === this.repo && (!folder.length || folder.join('/') === 'workspace') ? relative
       : folder.length ? folder.join('/') + '/' : '';
     const now = Date.now();
@@ -89,15 +94,19 @@ export class Files {
   async close() {
     for (const token of [...this.sites.keys()]) this.dropScoped(token);
   }
-  grant(root) {
-    for (const [token, value] of this.grants) if (value === root) return token;
-    const token = secret(); this.grants.set(token, root); return token;
+  // A grant opens a folder, or with `only` a single file in it.
+  grant(root, only = null) {
+    for (const [token, value] of this.grants) if (value.root === root && value.only === only) return token;
+    const token = secret(); this.grants.set(token, { root, only }); return token;
   }
   url(file) {
     const absolute = path.resolve(file);
     const relative = path.relative(this.repo, absolute);
-    const root = within(this.repo, absolute) && !relative.split(/[\\/]/).some(secretPart) ? this.repo : path.dirname(absolute);
-    return `${this.origin}/view/${this.grant(root)}/${path.relative(root, absolute).split(path.sep).map(encodeURIComponent).join('/')}`;
+    const inRepo = within(this.repo, absolute) && !relative.split(/[\\/]/).some(secretPart);
+    const root = inRepo ? this.repo : path.dirname(absolute);
+    // Outside the repository a picture, video, sound, PDF or SVG opens alone, never with the rest of its folder.
+    const only = !inRepo && !folderDocument.test(absolute) ? path.basename(absolute) : null;
+    return `${this.origin}/view/${this.grant(root, only)}/${path.relative(root, absolute).split(path.sep).map(encodeURIComponent).join('/')}`;
   }
   async list(folder = this.repo, mode = 'main', query = '') {
     const actual = await realpath(path.resolve(expandHome(folder)));
@@ -168,7 +177,9 @@ export class Files {
     if (!match || !(scoped || (!siteToken && this.grants.has(match[1])))) throw Object.assign(new Error('Preview not found'), { status: 404 });
     const relative = decodeURIComponent(match[2]).replaceAll('\\', '/');
     if (relative.split('/').some(secretPart)) throw Object.assign(new Error('Private application files cannot be loaded by reports'), { status: 403 });
-    const root = scoped ? scoped.root : this.grants.get(match[1]);
+    const plain = scoped ? null : this.grants.get(match[1]);
+    if (plain?.only && relative !== plain.only) throw Object.assign(new Error('This preview opens one file only.'), { status: 403 });
+    const root = scoped ? scoped.root : plain.root;
     let fileRoot = root, filePath = relative;
     if (scoped) {
       const folder = !scoped.prefix || scoped.prefix.endsWith('/');
@@ -192,7 +203,7 @@ export class Files {
       response.end(); return;
     }
     if (document && !scoped) {
-      response.writeHead(302, { ...headers, 'Cache-Control': 'no-store', Location: `/view/${this.scopedGrant(root, relative)}/${encodePath(relative)}${url.search}` });
+      response.writeHead(302, { ...headers, 'Cache-Control': 'no-store', Location: `/view/${this.scopedGrant(root, relative, !!plain?.only)}/${encodePath(relative)}${url.search}` });
       response.end(); return;
     }
     if (scoped) {

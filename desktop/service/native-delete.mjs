@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import { readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { open, readFile, rename, rm, stat, unlink } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { codexBinary } from './agents.mjs';
 import { claudeTranscript } from './native-events.mjs';
@@ -20,8 +21,7 @@ async function remove(target) {
 
 // Only the lines of this conversation leave the history; lines this code
 // cannot read stay as they are.
-async function dropHistory(file, belongs) {
-  const text = await readFile(file, 'utf8').catch(() => null);
+function splitHistory(text, belongs) {
   const removed = [], kept = [], lines = [];
   for (const line of text === null ? [] : text.split('\n')) {
     let record = null;
@@ -29,8 +29,40 @@ async function dropHistory(file, belongs) {
     if (record && belongs(record)) removed.push(record);
     else { lines.push(line); if (record) kept.push(record); }
   }
-  if (removed.length) await writeFile(file, lines.join('\n'));
-  return { removed, kept };
+  return { removed, kept, lines };
+}
+
+// Other open chats append to the same history file at any time. The filtered
+// copy replaces the file in one rename, and only if nothing was appended after
+// it was read; otherwise it is filtered again from the newer file. An
+// interrupted write leaves the old file whole.
+export async function dropHistory(file, belongs, { beforeReplace } = {}) {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const text = await readFile(file, 'utf8').catch(() => null);
+    const { removed, kept, lines } = splitHistory(text, belongs);
+    if (!removed.length) return { removed, kept };
+    const temp = `${file}.${randomBytes(5).toString('hex')}.tmp`;
+    try {
+      const handle = await open(temp, 'wx');
+      try { await handle.writeFile(lines.join('\n')); await handle.sync(); } finally { await handle.close(); }
+      await beforeReplace?.(attempt);
+      if (await readFile(file, 'utf8').catch(() => null) !== text) continue;
+      await replace(temp, file);
+      return { removed, kept };
+    } finally { await unlink(temp).catch(() => {}); }
+  }
+  throw new Error('The CLI history kept changing while this chat was removed from it. Delete again when other chats are idle.');
+}
+
+// Windows can briefly refuse the replacement while the CLI or a scanner holds the file.
+async function replace(temp, file) {
+  for (let attempt = 0; ; attempt++) {
+    try { await rename(temp, file); return; }
+    catch (error) {
+      if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt >= 5) throw error;
+      await new Promise(resolve => setTimeout(resolve, 50 * 2 ** attempt));
+    }
+  }
 }
 
 async function deleteClaude(session, stateDir) {
