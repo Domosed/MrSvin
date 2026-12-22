@@ -425,6 +425,36 @@ QR link, after repeated guesses" in `mobile.test.mjs`; `mobile-ui.mjs`.
 an upstream update, check it again and repeat the update if upstream still pins
 older versions.
 
+## 28. Usage rings in the tray, version in the titles (0.6.6.1)
+
+With usage in the Windows tray, each agent selected in **Usage → Show
+providers** has its own icon: its mark inside a ring that shows what is left.
+
+- The ring follows the 5-hour limit. The weekly limit takes over at 15% or less
+  if it is also the tighter one, the threshold at which Chats shows the week in
+  its header. A plan without a 5-hour limit shows the week.
+- Green from 50% left, yellow from 20%, red below.
+- The tooltip lists both limits and their reset times. A left click opens
+  Chats, a right click opens the usual menu.
+- An agent with more than 90% left has no icon. The nose returns when no agent
+  has one, also without usage data, so the app never disappears from the tray.
+
+`desktop/service/tray-usage.mjs` decides what to show and sends `tray-usage`
+every 30 seconds and after a change in Show providers. While Antigravity is
+selected, this runs `agy -p /usage` every five minutes, also with the windows
+hidden. `src-tauri/src/tray_usage.rs` draws the icons at the tray's own size,
+for a dark or light taskbar, from the `src-tauri/icons/tray-*.png` masks.
+
+Windows remembers "always show this icon" by the order in which an app creates
+its icons. All four are therefore created on every start and only hidden; keep
+the order of `AGENTS` in `tray_usage.rs` and add new agents at the end.
+macOS and Linux keep the nose.
+
+**Version.** Window titles end with `displayVersion` from `package.json`
+(0.6.6.1). Raise it with each local release. `version` stays 0.6.6, because npm,
+Cargo and Tauri accept three numbers only, so the exe's file properties and
+Windows' installed-apps list also say 0.6.6.
+
 ## Checks and source-only build limits
 
 Run the checks listed in the README. `desktop:test:patches:ui` includes the

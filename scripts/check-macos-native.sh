@@ -20,7 +20,7 @@ as()   { osascript -e "tell application \"System Events\" to tell process \"$APP
 front(){ osascript -e 'tell application "System Events" to get name of first process whose frontmost is true'; }
 windows(){ as 'get name of every window'; }
 tabs() { as 'set out to ""
-  set w to first window whose name ends with "— Chats"
+  set w to first window whose name contains "— Chats"
   set es to entire contents of w
     repeat with e in es
     try
@@ -33,7 +33,7 @@ tabcount(){ tabs | grep -c '|'; }
 # Activate Mr. Mak, raise a window, and send one key combo only if it is frontmost.
 key() { # key <window-suffix> <keycode> <modifiers e.g. "command down, shift down">
   osascript -e "tell application \"$APP\" to activate" -e 'delay 0.5' \
-    -e "tell application \"System Events\" to tell process \"$APP\" to perform action \"AXRaise\" of (first window whose name ends with \"$1\")" >/dev/null 2>&1
+    -e "tell application \"System Events\" to tell process \"$APP\" to perform action \"AXRaise\" of (first window whose name contains \"$1\")" >/dev/null 2>&1
   sleep 0.3
   [ "$(front)" = "$PROC" ] || { echo "focus:$(front)"; return 1; }
   osascript -e "tell application \"System Events\" to key code $2 using {$3}"; sleep 0.8
@@ -83,7 +83,7 @@ w=$(windows); [[ "$w" == *Chats* && "$w" == *Workspace* ]] && ok "Dock reopen re
 pref="$HOME/Library/Application Support/com.mrsvin.workspace/windows-key.json"
 was=$(cat "$pref" 2>/dev/null || echo false)
 # The toggle lives in Workspace › Settings (rail checkbox "Toggle settings").
-press() { as "set w to first window whose name ends with \"— Workspace\"
+press() { as "set w to first window whose name contains \"— Workspace\"
   set es to entire contents of w
   repeat with e in es
     try

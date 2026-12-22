@@ -1,7 +1,7 @@
 # MrSvin Workspace
 
 A source fork of [Mr. Mak Workspace](https://github.com/witnesstodark/mr-mak-workspace)
-with twenty-seven application patches, based on Mr. Mak 0.6.6. It keeps the two desktop
+with twenty-eight application patches, based on Mr. Mak 0.6.6. It keeps the two desktop
 windows, real CLI agent terminals, Workspace reports and optional mobile access
 through Tailscale.
 

@@ -26,6 +26,7 @@ import { ClaudeUsage } from './claude-usage.mjs';
 import { CodexUsage } from './codex-usage.mjs';
 import { AntigravityUsage } from './antigravity-usage.mjs';
 import { UsageAlerts } from './usage.mjs';
+import { TrayUsage } from './tray-usage.mjs';
 import { notificationCommand, processSpawnOptions } from './platform.mjs';
 import { openInAlternateBrowser } from './links.mjs';
 import { body, equalSecret, json, publicError, readJson, realFile, saveJson, secret } from './util.mjs';
@@ -54,7 +55,7 @@ const chatPath = value => {
   return value.trim();
 };
 
-export async function createService({ repo, uiDir, stateDir, token = secret(), native = () => {}, restoreSessions = false, mcpOptions, mobileOptions, claudeUsageOptions, codexHome, usageAlerts = false, openLink = openInAlternateBrowser, restartApp, deleteNative }) {
+export async function createService({ repo, uiDir, stateDir, token = secret(), native = () => {}, restoreSessions = false, mcpOptions, mobileOptions, claudeUsageOptions, codexHome, usageAlerts = false, trayUsage = false, openLink = openInAlternateBrowser, restartApp, deleteNative }) {
   repo = await realpath(repo);
   stateDir ||= path.join(repo, '.mrmak');
   const dictation = mobileOptions?.dictation || new MobileDictation(repo);
@@ -104,6 +105,11 @@ export async function createService({ repo, uiDir, stateDir, token = secret(), n
     return info;
   };
   const projectList = () => recentProjects({ repo, sessions: sessions.list(), pinned: settings.pinnedProjects || [] });
+  const tray = new TrayUsage({
+    sources: { claude: now => claudeUsage.read(now), claude2: now => claude2Usage.read(now), codex: now => codexUsage.read(now), antigravity: () => antigravityUsage.read() },
+    agents: inventory, visibility: () => settings.usageVisibility, send: native,
+  });
+  if (trayUsage) tray.start();
   let selectedId = sessions.active().some(item => item.id === settings.selectedId) ? settings.selectedId : sessions.active()[0]?.id || null;
   let workspaceRoute = settings.workspaceRoute || null;
   let settingsTimer;
@@ -369,6 +375,7 @@ export async function createService({ repo, uiDir, stateDir, token = secret(), n
             const visible = data.usageVisibility?.[id];
             if (typeof visible === 'boolean') settings.usageVisibility = { ...settings.usageVisibility, [id]: visible };
           }
+          if (trayUsage && data.usageVisibility) tray.check().catch(() => {});
           if (workerEfforts.includes(data.defaultEffort)) settings.defaultEffort = data.defaultEffort;
           if (Object.keys(defaultModels).length) settings.defaultModels = { ...settings.defaultModels, ...defaultModels };
           if (Number.isInteger(data.terminalFontSize) && data.terminalFontSize >= 10 && data.terminalFontSize <= 24) settings.terminalFontSize = data.terminalFontSize;
@@ -615,7 +622,7 @@ export async function createService({ repo, uiDir, stateDir, token = secret(), n
     urls: { workspace: `${origin}/?desktop=1&surface=workspace&token=${token}`, chats: `${origin}/?desktop=1&surface=chats&token=${token}` },
       nativeMessage: event => nativeSettings.receive(event),
       async close() {
-        if (closing) return; closing = true; mcp.close(); nativeSettings.close(); alerts.stop(); await files.writes.catch(() => {});
+        if (closing) return; closing = true; mcp.close(); nativeSettings.close(); alerts.stop(); tray.stop(); await files.writes.catch(() => {});
       watcher?.close(); clearTimeout(restoreTimer); coordinator.close(); clearTimeout(settingsTimer); await saveSettings(); await transcriptSave; await quick.saves; await workspace.writes;
       dictation.close(); await mobile.close();
       for (const ws of wss.clients) ws.terminate();

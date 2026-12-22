@@ -17,9 +17,13 @@ mod window_identity;
 #[cfg(windows)]
 mod taskbar_status;
 #[cfg(windows)]
+mod tray_usage;
+#[cfg(windows)]
 mod win_key;
 #[cfg(target_os = "macos")]
 mod mac_key;
+
+const TRAY_ID: &str = "nose";
 
 // The "recall Mr. Mak" shortcut: a bare Win-key tap on Windows, ⌃⌥⌘Space on macOS.
 #[cfg(windows)]
@@ -205,6 +209,13 @@ fn window_defaults(builder: WebviewWindowBuilder<'_, tauri::Wry, tauri::AppHandl
     builder.background_color(tauri::webview::Color(12, 13, 16, 255))
 }
 
+// package.json's displayVersion may have a fourth number, which Cargo and Tauri versions cannot.
+fn window_title(app: &tauri::AppHandle, name: &str) -> String {
+    let package: serde_json::Value = serde_json::from_str(include_str!("../../package.json")).unwrap_or_default();
+    let version = package["displayVersion"].as_str().or(package["version"].as_str()).unwrap_or(env!("CARGO_PKG_VERSION"));
+    format!("{} — {name} {version}", app.config().product_name.as_deref().unwrap_or("MrSvin"))
+}
+
 fn make_windows(app: &tauri::AppHandle, workspace: &str, chats: &str) -> Result<(), Box<dyn std::error::Error>> {
     let service_url: tauri::Url = workspace.parse()?;
     let service_token = service_url.query_pairs().find(|(key, _)| key == "token").map(|(_, value)| value.into_owned()).ok_or("Service credential unavailable")?;
@@ -223,14 +234,14 @@ fn make_windows(app: &tauri::AppHandle, workspace: &str, chats: &str) -> Result<
         .initialization_script(&auth_script)
         .on_new_window(|url, _| external_links::open_popup(url))
         .disable_drag_drop_handler().visible(false)
-        .title(format!("{} — Workspace", app.config().product_name.as_deref().unwrap_or("MrSvin"))).inner_size((width - chat_width - 8.0).max(500.0), (height - 6.0).max(450.0))
+        .title(window_title(app, "Workspace")).inner_size((width - chat_width - 8.0).max(500.0), (height - 6.0).max(450.0))
         .position(x + chat_width + 6.0, y + 2.0).min_inner_size(500.0, 400.0)
         .build()?;
     let chats_window = window_defaults(WebviewWindowBuilder::new(app, "chats", WebviewUrl::External(chats.parse()?)))
         .initialization_script(&auth_script)
         .on_new_window(|url, _| external_links::open_popup(url))
         .visible(false)
-        .title(format!("{} — Chats", app.config().product_name.as_deref().unwrap_or("MrSvin"))).inner_size(chat_width, (height - 6.0).max(450.0))
+        .title(window_title(app, "Chats")).inner_size(chat_width, (height - 6.0).max(450.0))
         .position(x + 2.0, y + 2.0).min_inner_size(330.0, 420.0)
         .build()?;
     // Native drops expose every original file/folder path. Keep Workspace's
@@ -430,6 +441,8 @@ fn main() {
                                 taskbar_status::update(&app_handle, status);
                             }
                         },
+                        #[cfg(windows)]
+                        "tray-usage" => tray_usage::update(&app_handle, &event),
                         #[cfg(any(windows, target_os = "macos"))]
                         "native-settings" => {
                             if let Some(enabled) = event["winKey"].as_bool() {
@@ -497,6 +510,8 @@ fn main() {
                 }
                 #[cfg(windows)]
                 taskbar_status::update(&app_handle, taskbar_status::Status::Idle);
+                #[cfg(windows)]
+                tray_usage::update(&app_handle, &serde_json::Value::Null);
                 if app_handle.get_webview_window("workspace").is_none() {
                     rfd::MessageDialog::new().set_title("MrSvin service did not start").set_description(format!("The local service stopped before opening the windows. See {} for details.", service_log.display())).show();
                     app_handle.exit(1);
@@ -523,9 +538,9 @@ fn main() {
                 publish_shortcut(app.handle(), None, if available { None } else { Some(format!("The system could not register {RECALL_LABEL}.")) });
             }
             #[cfg(target_os = "macos")]
-            let tray = TrayIconBuilder::new().icon(menu_bar_icon()?).icon_as_template(true);
+            let tray = TrayIconBuilder::with_id(TRAY_ID).icon(menu_bar_icon()?).icon_as_template(true);
             #[cfg(not(target_os = "macos"))]
-            let tray = TrayIconBuilder::new().icon(app.default_window_icon().unwrap().clone());
+            let tray = TrayIconBuilder::with_id(TRAY_ID).icon(app.default_window_icon().unwrap().clone());
             tray.tooltip("MrSvin — your agents, close at hand")
                 .menu(&menu).show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
@@ -543,6 +558,8 @@ fn main() {
                 })
                 .on_tray_icon_event(|tray, event| { if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event { reveal(tray.app_handle(), "chats"); } })
                 .build(app)?;
+            #[cfg(windows)]
+            tray_usage::create(app.handle(), &menu)?;
             Ok(())
         })).build(tauri::generate_context!());
     match result {
