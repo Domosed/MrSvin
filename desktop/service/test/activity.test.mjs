@@ -92,7 +92,8 @@ test('taskbar status keeps unread answers, prioritizes requests and clears after
   const coordinator = Object.assign(new EventEmitter(), { state: 'idle' });
   const statuses = [];
   publishTaskbarStatus({ sessions, coordinator }, event => statuses.push(event.status));
-  const second = sessions.make({ id: 'chat-b', agent: 'claude', status: 'running' });
+  item.open = true;
+  const second = sessions.make({ id: 'chat-b', agent: 'claude', open: true, status: 'running' });
   sessions.items.set(second.id, second);
   try {
     sessions.nativeEvent(item, { kind: 'turn-started' });
@@ -107,11 +108,29 @@ test('taskbar status keeps unread answers, prioritizes requests and clears after
   } finally { await sessions.close(); }
 });
 
+test('an unread answer in a closed chat does not hold the taskbar badge', async () => {
+  const { sessions, item } = await fixture();
+  const coordinator = Object.assign(new EventEmitter(), { state: 'idle' });
+  const statuses = [];
+  item.open = true;
+  const closed = sessions.make({ id: 'chat-old', agent: 'claude', open: false, status: 'stopped', unread: true, waitingFor: 'question' });
+  sessions.items.set(closed.id, closed);
+  publishTaskbarStatus({ sessions, coordinator }, event => statuses.push(event.status));
+  try {
+    sessions.nativeEvent(item, { kind: 'turn-started' });
+    sessions.nativeEvent(item, answer('turn-1'));
+    await sessions.remove(item.id); // Closing the tab drops its mark from the badge too.
+    assert.equal(item.unread, true);
+    assert.deepEqual(statuses, ['idle', 'working', 'unread', 'idle']);
+  } finally { await sessions.close(); }
+});
+
 test('a Codex approval menu reaches public session events and taskbar, and clears when dismissed', async () => {
   const { sessions, item } = await fixture();
   const coordinator = Object.assign(new EventEmitter(), { state: 'idle' });
   const statuses = [];
   publishTaskbarStatus({ sessions, coordinator }, event => statuses.push(event.status));
+  item.open = true;
   const states = [];
   sessions.on('session', session => states.push(session.waitingFor));
   await sessions.hydrate(item);

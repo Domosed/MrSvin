@@ -6,7 +6,8 @@ export function publishTaskbarStatus({ sessions, coordinator }, send) {
     let unread = false;
     let attention = false;
     for (const session of sessions.list()) {
-      if (session.agent === 'shell') continue;
+      // A closed chat has no tab to open, so its unread mark must not hold the badge.
+      if (session.agent === 'shell' || !session.open) continue;
       const running = session.status === 'running';
       attention ||= (session.waitingFor === 'question' && (running || session.unread))
         || (running && session.waitingFor === 'permission');

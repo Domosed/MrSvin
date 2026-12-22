@@ -299,7 +299,8 @@ the least remaining quota and identifies it in the tooltip.
 The Chats and Workspace taskbar buttons show a blue dot while an agent works
 and a green check when a chat has an unread answer. Both marks appear together
 if another answer is ready while work continues. Viewing a chat clears its
-unread mark. The check disappears once all answers have been read.
+unread mark. The check disappears once all answers have been read. Closed chats
+keep their mark in History but do not count towards the badge.
 
 An orange exclamation mark takes priority when an agent asks a question or
 requests permission. This includes Codex approval menus. After the request
