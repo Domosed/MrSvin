@@ -456,6 +456,32 @@ macOS and Linux keep the nose.
 Cargo and Tauri accept three numbers only, so the exe's file properties and
 Windows' installed-apps list also say 0.6.6.
 
+## 29. Codex 0.177 and later
+
+Taken from upstream pull request
+[#107](https://github.com/witnesstodark/mr-mak-workspace/pull/107), which is
+not in an upstream release yet.
+
+- **Restart after an update.** Codex exits after updating itself with "Update
+  ran successfully! Please restart Codex." The tab starts it again and keeps
+  its conversation, at most once in two minutes and never in a closed tab.
+  Here only the end of the screen counts; upstream searches its last 70 lines,
+  so a chat quoting the sentence would start again after quitting.
+- **First Enter.** It can be login, trust or the update, so a Codex chat counts
+  as having a conversation only once Codex has recorded one.
+- **Conversation view.** The shorter `# AGENTS.md instructions` heading of
+  Codex 0.177 is hidden like the older one.
+- **Terminal replies.** Mode reports such as `[?2004;1$y` no longer land in
+  Codex's message box (`src/desktop/TerminalPane.tsx`).
+- **Not taken:** "Start over" and `lostConversation`. New conversation already
+  does this and keeps the old chat in History; the error names it.
+- Two test fixes: the uncertain-delivery test no longer depends on a timer, and
+  the 3D viewer check waits up to 60 seconds on a slow CI runner.
+
+Tests: `codex-update-relaunch.test.mjs`, `system-events.test.mjs`,
+`mobile.test.mjs`. If upstream merges #107, drop this patch but keep the
+end-of-screen check and New conversation.
+
 ## Checks and source-only build limits
 
 Run the checks listed in the README. `desktop:test:patches:ui` includes the

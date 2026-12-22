@@ -31,6 +31,10 @@ async function workingFolder(value) {
   const folder = path.resolve(expandHome(value));
   return process.platform === 'win32' ? folder : realpath(folder).catch(() => folder);
 }
+// Codex's self-update ends with "Update ran successfully! Please restart Codex." Only the
+// end of the screen counts, so a chat that quotes the sentence does not start again.
+export const codexUpdated = screen => /Update ran successfully!? ?Please restart Codex\.?$/i.test(String(screen || '').replace(/\s+/g, ' ').trim());
+
 const publicSession = session => {
   const { id, name, agent, cwd, bypass, effort, model, status, createdAt, lastOutputAt, lastInputAt, exitCode, nativeId, attention, activity, waitingFor, unread, completionVersion, lastCompletedId, cols, rows, open, pinned, tabOrder, tabColor, group, updatedAt, preview, hasConversation, restoreError, handoffSnooze } = session;
   const approval = session.codexApproval;
@@ -291,10 +295,7 @@ export class Sessions extends EventEmitter {
       this.changed(session);
       this.emit('notice', { id: randomUUID(), sessionId: session.id, name: session.name, kind: 'exit', text: `${session.name} exited (${exitCode}).`, at: new Date().toISOString() });
       if (session.agent === 'antigravity') this.recoverNative(session).catch(() => {});
-      if (session.agent === 'codex' && !session.nativeId) this.read(session.id).then(({ screen }) => {
-        const match = /codex resume ([a-f0-9-]{36})/i.exec(screen);
-        if (match) { session.nativeId = match[1]; this.changed(session); }
-      }).catch(() => {});
+      if (session.agent === 'codex') this.codexExited(session).catch(() => {});
       if (session.agent === 'opencode') readOpencodeState(this.stateDir, session.id).then(state => {
         if (state?.launchId === env.MRMAK_OPENCODE_LAUNCH_ID) {
           this.bindNative(session, { id: state.nativeId });
@@ -575,9 +576,10 @@ export class Sessions extends EventEmitter {
     }
     if (data.includes('\r') || submit) {
       this.beginDiscovery(session);
-      // Antigravity's first Enter can be login, theme or workspace-trust setup.
-      // Only its native conversation event proves there is history to resume.
-      if (!['shell', 'antigravity'].includes(session.agent)) session.hasConversation = true;
+      // Antigravity's and Codex's first Enter can be login, theme, workspace trust or
+      // Codex's own update, after which the CLI exits. Only their native conversation
+      // proves there is history to resume.
+      if (!['shell', 'antigravity', 'codex'].includes(session.agent)) session.hasConversation = true;
       session.updatedAt = new Date().toISOString();
     }
     this.changed(session);
@@ -827,6 +829,18 @@ export class Sessions extends EventEmitter {
     setTimeout(() => { try { if (session.process === proc) proc.write('\x03'); } catch { /* Process already exited. */ } }, 500).unref();
     setTimeout(() => { try { if (session.process === proc) proc.kill(); } catch { /* Process already exited. */ } }, 3500).unref();
   }
+  // A Codex terminal ended: keep the conversation ID it printed, and start Codex
+  // again in the same tab after its own update (it exits asking for a restart),
+  // unless the tab was closed; at most once in two minutes, so it cannot loop.
+  async codexExited(session) {
+    const { screen } = await this.read(session.id);
+    const match = !session.nativeId && /codex resume ([a-f0-9-]{36})/i.exec(screen);
+    if (match) { session.nativeId = match[1]; this.changed(session); }
+    if (!codexUpdated(screen) || !session.open || this.closed || session.process || session.replacing || Date.now() - (session.updateRelaunchAt || 0) <= 120_000) return false;
+    session.updateRelaunchAt = Date.now();
+    try { await this.resume(session.id); } catch (error) { session.restoreError = error.message; this.changed(session); }
+    return true;
+  }
   async resume(id, nativeId) {
     nativeConversationId(nativeId);
     const session = this.get(id);
@@ -845,7 +859,7 @@ export class Sessions extends EventEmitter {
     // A terminal closed before its first prompt may have no native conversation yet.
     if (isClaude(session.agent) && resumeId && !nativeId && !(await stat(await claudeTranscript(session.cwd, resumeId, claudeConfigDir(session.agent, this))).catch(() => null))) resumeId = null;
     if (session.agent !== 'shell' && !resumeId && session.hasConversation) {
-      throw new Error('The native conversation could not be located. Your last screen is retained; use New chat → Resume to connect its CLI ID.');
+      throw Object.assign(new Error('The native conversation could not be located. Your last screen is retained. Choose New conversation to start fresh in this tab, or New chat → Resume to connect its CLI ID.'), { status: 409 });
     }
     if (resumeId) session.nativeId = resumeId;
     // Capture the boundary before launching the resumed CLI. Even an immediate
